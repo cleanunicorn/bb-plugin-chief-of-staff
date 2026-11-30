@@ -507,7 +507,11 @@ export function Configurator({
   // Parsed per JSON text, not per query result: a refetch that returns the same text keeps the same row objects, and so the rows' keys.
   const reposJson = config.data?.repos;
   const workflowJson = config.data?.workflow;
-  const loadedRepos = useMemo(() => (reposJson === undefined ? null : loadRepos(reposJson)), [reposJson]);
+  const projects = useMemo(() => settings.data?.projects ?? [], [settings.data]);
+  // Keyed by content: a settings refetch with the same projects must keep the same row objects too.
+  const projectsKey = JSON.stringify(projects.map((p) => [p.id, p.remote]));
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- projectsKey stands for projects
+  const loadedRepos = useMemo(() => (reposJson === undefined ? null : loadRepos(reposJson, projects)), [reposJson, projectsKey]);
   const loadedGeneral = settings.data?.values ?? null;
   const loadedWorkflow = useMemo(() => (workflowJson === undefined ? null : parseWorkflows(workflowJson)), [workflowJson]);
   // A document that fails to load is never shown, edited or saved from here: the fallbacks below would
@@ -520,7 +524,6 @@ export function Configurator({
   const converted = useMemo(() => (loadedRepos?.ok && loadedWorkflow?.ok ? loadedRepos.workflows : []), [loadedRepos, loadedWorkflow]);
   const workflowDraft: WorkflowsDocument = workflow ?? (loadedWorkflow?.ok ? addWorkflows(loadedWorkflow.value, converted) : DEFAULT_DOCUMENT);
 
-  const projects = useMemo(() => settings.data?.projects ?? [], [settings.data]);
   // Entries saved without owner/repo show the repository inferred from their project.
   const repoDraft = useMemo(() => repos ?? (loadedRepos?.ok ? loadedRepos.items.map((r) => repoKeys.carry(r, inferIdentity(r, projects))) : []), [repos, loadedRepos, projects, repoKeys]);
   const generalDraft = loadedGeneral ? { ...loadedGeneral, ...general } : null;
@@ -736,9 +739,10 @@ export function Configurator({
   const providers = settings.data?.providers ?? [];
   const counts: Record<Section, number | null> = { workflow: null, repos: reposBlocked ? null : repoDraft.length, general: null, access: null, advanced: null };
   const sectionDirty: Record<Section, boolean> = { workflow: dirty.workflow, repos: dirty.repos, general: dirty.general, access: false, advanced: advancedDirty };
+  const sectionEdited: Record<Section, boolean> = { workflow: edited.workflow, repos: edited.repos, general: edited.general, access: false, advanced: advancedDirty };
   /** The labels behind the "unsaved" dots, in the section list's order. */
   const dirtySections = SECTIONS.filter((s) => sectionDirty[s.id]).map((s) => s.label);
-  const editedSections = SECTIONS.filter((s) => ({ workflow: edited.workflow, repos: edited.repos, general: edited.general, access: false, advanced: advancedDirty })[s.id]).map((s) => s.label);
+  const editedSections = SECTIONS.filter((s) => sectionEdited[s.id]).map((s) => s.label);
   const loadErrors: { section: Section; title: string; error: string }[] = [
     ...(reposError !== null ? [{ section: "repos" as const, title: "Repositories", error: reposError }] : []),
     ...(workflowError !== null ? [{ section: "workflow" as const, title: "Workflows", error: workflowError }] : []),

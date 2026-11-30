@@ -233,8 +233,12 @@ export function parseRepos(raw: string, projects?: ProjectRemotes): ReposResult 
       continue;
     }
     seen.add(key);
-    if (ignored.length) warnings.push(`${key}: the old stage settings ${ignored.join(", ")} are ignored; only the check command and merge approval are kept`);
+    if (ignored.length) {
+      const reenabled = ignored.some((f) => f.endsWith(".enabled")) ? " (a step they switched off runs again)" : "";
+      warnings.push(`${key}: the old stage settings ${ignored.join(", ")} are ignored${reenabled}; only the check command and merge approval are kept`);
+    }
     if (delivery) {
+      // A stored workflow with the same id wins (addWorkflows), as it does once this one is saved.
       const workflow = legacyWorkflow(delivery, repo, taken);
       workflows.push(workflow);
       repo.workflow = workflow.id;

@@ -103,7 +103,7 @@ describe("workflow definition", () => {
   it("rejects the stage setting from before custom workflows, saying what to use", () => {
     const parsed = parseWorkflows(JSON.stringify({ workflow: { review: { enabled: false } } }));
     expect(parsed.ok).toBe(false);
-    expect(!parsed.ok && parsed.error).toMatch(/old stage format.*workflows document/);
+    expect(!parsed.ok && parsed.error).toMatch(/old stage format.*Configure → Advanced JSON with a workflows document.*or clear it/);
     expect(parseWorkflows("").ok).toBe(true);
     expect(parseWorkflows(JSON.stringify({ workflows: [loop()], default: "t" })).ok).toBe(false);
   });

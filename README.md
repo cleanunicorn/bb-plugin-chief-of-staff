@@ -546,7 +546,8 @@ to go back), code-writing steps, checks and ship must run one after another,
 “on fail” must point back to an earlier step, and checks and ship need a
 code-writing step before them. The fixed-stage `workflow` setting of unreleased
 versions (`{"workflow": {"plan": ...}}`) is not read: it is a config error, and
-repositories run the default workflow until you save a workflows document.
+repositories run the default workflow until you replace it in Configure →
+Advanced JSON with a workflows document, or clear it.
 
 ### Starting a task without an issue
 

@@ -12,10 +12,11 @@
   load, and the overview says so. Per-repo stage settings from unreleased
   versions are read the same way: their check command (`verify.command`) and
   merge approval (`ship.requireApproval`) are kept, and every other stage field
-  is ignored, with a warning that names the repository. A `workflow` setting in
-  the old stage format (`{"workflow": {"plan": ...}}`) is a config error that
-  asks for a workflows document; until it is replaced, repositories run the
-  default workflow.
+  is ignored, with a warning that names the repository (a stage they switched
+  off runs again). A `workflow` setting in the old stage format
+  (`{"workflow": {"plan": ...}}`) is a config error: replace it in Configure →
+  Advanced JSON with a workflows document, or clear it. Until then,
+  repositories run the default workflow.
 
 - **Oldest issues first.** Intake took matching issues newest first (GitHub's
   default listing order), so a long-waiting issue could sit behind every new

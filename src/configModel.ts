@@ -31,10 +31,12 @@ export type ReposLoad = { ok: true; items: RepoConfig[]; workflows: Workflow[] }
 /**
  * Load every repo entry, placeholders included, with schema defaults filled
  * in. A repository from 0.4.2 points at a workflow built from its old keys,
- * as on the server (named after its project while owner/repo are blank);
- * those workflows are in `workflows`, to be saved with the repositories.
+ * named as on the server: after the repository, inferred from its project in
+ * `projects` when owner/repo are blank (after the project when that has no
+ * GitHub remote). Those workflows are in `workflows`, to be saved with the
+ * repositories. Items keep their identity as stored.
  */
-export function loadRepos(raw: string): ReposLoad {
+export function loadRepos(raw: string, projects: ProjectRef[] = []): ReposLoad {
   const loaded = loadEntries(raw);
   if (!loaded.ok) return loaded;
   // The schema drops the old keys; read them from the raw entries (same order).
@@ -53,7 +55,7 @@ export function loadRepos(raw: string): ReposLoad {
       items.push(item);
       continue;
     }
-    const workflow = legacyWorkflow(delivery, item, taken);
+    const workflow = legacyWorkflow(delivery, inferIdentity(item, projects), taken);
     workflows.push(workflow);
     items.push({ ...item, workflow: workflow.id });
   }

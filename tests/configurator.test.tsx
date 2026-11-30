@@ -1305,6 +1305,19 @@ describe("repositories from 0.4.2", () => {
     expect(unsavedSections()).toEqual([]);
   });
 
+  it("names a converted entry without owner/repo after its project's repository", async () => {
+    mocks.config.repos = JSON.stringify({ repos: [{ projectId: "proj_1", checkCommand: "npm test" }] });
+    await mount(<Configurator initialSection="repos" />);
+    expect(text()).toContain("“acme/app (converted)”");
+    await click(container.querySelector("article button[aria-expanded]")!);
+    expect(repoWorkflow().value).toBe("repo-acme-app");
+    await click(button("Save changes"));
+    const [, input] = mocks.call.mock.calls[0] as [string, { repos: string; workflow: string }];
+    // Saved with the repository the configurator shows, so the server names it the same way.
+    expect(JSON.parse(input.repos).repos[0]).toMatchObject({ projectId: "proj_1", owner: "acme", repo: "app", workflow: "repo-acme-app" });
+    expect((JSON.parse(input.workflow) as { workflows: { id: string }[] }).workflows.map((w) => w.id)).toContain("repo-acme-app");
+  });
+
   it("offers no Discard for the conversion alone, and leaves Advanced JSON editable", async () => {
     mocks.config.repos = JSON.stringify({ repos: [legacy] });
     await mount(<Configurator initialSection="repos" />);

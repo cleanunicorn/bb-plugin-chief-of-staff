@@ -99,6 +99,16 @@ describe("configModel", () => {
     expect(loaded.workflows[0]!.steps.find((s) => s.type === "check")).toMatchObject({ command: "make test" });
   });
 
+  it("names a converted entry after the repository its project points at, as the server does", () => {
+    const raw = JSON.stringify({ repos: [{ projectId: "p", checkCommand: "make test" }, { projectId: "q", checkCommand: "make test" }] });
+    const loaded = loadRepos(raw, [{ id: "p", remote: "git@github.com:Acme/App.git" }, { id: "q", remote: null }]);
+    if (!loaded.ok) throw new Error(loaded.error);
+    expect(loaded.workflows.map((w) => [w.id, w.name])).toEqual([["repo-acme-app", "Acme/App (converted)"], ["repo-q", "q (converted)"]]);
+    expect(loaded.items.map((r) => [r.owner, r.repo, r.workflow])).toEqual([["", "", "repo-acme-app"], ["", "", "repo-q"]]);
+    const server = parseRepos(raw, new Map([["p", "git@github.com:Acme/App.git"]]));
+    expect(server.ok && server.value[0]!.workflow).toBe("repo-acme-app");
+  });
+
   it("saves a 0.4.2 entry as a repository and a workflow that run the same, without the old keys", () => {
     const legacy = { owner: "acme", repo: "app", projectId: "p", checkCommand: "npm test", mergeFilter: { requireApproval: false }, allow: { intake: false, openPr: true } };
     const raw = JSON.stringify({ repos: [legacy] });

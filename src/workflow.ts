@@ -684,7 +684,7 @@ export type ParsedWorkflows = { ok: true; value: WorkflowsDocument; warnings: st
 
 /** Why the stage setting from before custom workflows (`{"workflow": {...}}`) is rejected. */
 export const OLD_STAGE_FORMAT =
-  'the old stage format ({"workflow": {"plan": ..., "ship": ...}}) is no longer read; use a workflows document ({"workflows": [...], "default": "<id>"}), e.g. by saving Configure → Workflows';
+  'the old stage format ({"workflow": {"plan": ..., "ship": ...}}) is no longer read; replace it in Configure → Advanced JSON with a workflows document ({"workflows": [...], "default": "<id>"}), or clear it to use the default workflows';
 
 /**
  * Parse the `workflow` setting: the workflows document

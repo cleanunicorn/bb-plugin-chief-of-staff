@@ -78,7 +78,7 @@ describe("config parsing", () => {
     if (!result.ok) throw new Error(result.error);
     expect(result.value[0]!.workflow).toBe("repo-acme-app");
     expect(result.workflows[0]!.steps.map((s) => s.id)).toEqual(["plan", "build", "verify", "review", "ship"]);
-    expect(result.warnings).toContainEqual(expect.stringMatching(/acme\/app.*verify\.maxAttempts, review\.enabled.*ignored/));
+    expect(result.warnings).toContainEqual("acme/app: the old stage settings verify.maxAttempts, review.enabled are ignored (a step they switched off runs again); only the check command and merge approval are kept");
     // Nothing left to convert: the default workflow, and a warning.
     const other = parseRepos(JSON.stringify({ repos: [{ owner: "acme", repo: "app", projectId: "proj_1", workflow: { review: { enabled: false } } }] }));
     if (!other.ok) throw new Error(other.error);
