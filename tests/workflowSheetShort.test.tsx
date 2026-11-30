@@ -23,7 +23,8 @@ vi.mock("../components/ui/icon", () => ({ Icon: () => null }));
 vi.mock("../components/cos/configurator", () => ({ Configurator: () => null }));
 vi.mock("../components/cos/question", () => ({ QuestionSheet: () => null }));
 vi.mock("@xyflow/react/dist/style.css", () => ({}));
-import { PipelineTab, SHORT_VIEWPORT_QUERY } from "../app";
+import { PipelineTab } from "../app";
+import { SHORT_VIEWPORT_QUERY } from "../components/cos/workflowSheet";
 import { entry } from "./helpers/roster";
 
 /** A matchMedia whose answer for SHORT_VIEWPORT_QUERY the test flips, firing "change" like a rotation does. */
