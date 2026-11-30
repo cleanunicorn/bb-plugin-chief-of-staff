@@ -3,7 +3,6 @@ import {
   type ExperimentalIconProps,
 } from "@get-bb/plugin-sdk/app";
 
-export type IconName = string;
 export type IconProps = ExperimentalIconProps;
 
 // The host's icon catalog, bb 0.49.0. The SDK has no list (BbIconName is `string`), and a missing name draws the

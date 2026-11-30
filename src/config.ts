@@ -52,7 +52,6 @@ export const repoConfigSchema = z.object({
 });
 /** A repo entry with owner/repo resolved (explicitly or from the project remote). */
 export type RepoConfig = z.output<typeof repoConfigSchema> & { owner: string; repo: string };
-export type IssueFilter = z.output<typeof issueFilterSchema>;
 
 /** Branches Chief of Staff names start with this. */
 export const BRANCH_PREFIX = "cos/";

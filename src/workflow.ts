@@ -263,12 +263,6 @@ export function reachable(wf: Workflow, from: string, to: string): boolean {
   return from !== to && descendants(wf, from).has(to);
 }
 
-/** Steps nothing points at. */
-export function entrySteps(wf: Workflow): string[] {
-  const targets = new Set(wf.steps.flatMap((s) => s.next));
-  return wf.steps.filter((s) => !targets.has(s.id)).map((s) => s.id);
-}
-
 /** Steps that point at nothing: the task is done when all of them are. */
 export function finalSteps(wf: Workflow): string[] {
   return wf.steps.filter((s) => !s.next.length).map((s) => s.id);
