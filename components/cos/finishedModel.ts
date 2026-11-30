@@ -1,6 +1,6 @@
 // The Finished section of the Pipeline tab (#105): finished tasks as compact rows, newest first and grouped by
 // the day they finished, or most tokens first. Pure helpers, so ordering, grouping and paging are tested without rendering.
-import type { Outcome } from "../../src/outcome";
+import { isFinished, type Outcome } from "../../src/outcome";
 import { duration, relative } from "./viz";
 
 /** Rows shown at first, and how many more each "Show 20 more" adds. Eight kept Throughput and Activity within about
@@ -90,8 +90,6 @@ export function groupByDay<T extends { finishedAt: string | null }>(entries: rea
 export function visibleSlice<T>(list: readonly T[], shown: number): { rows: T[]; more: boolean } {
   return { rows: list.slice(0, shown), more: list.length > shown };
 }
-
-const isFinished = (e: { detail: string }) => e.detail === "done" || e.detail === "failed";
 
 /**
  * The finished tasks of the first roster page, then those of older pages not on it. A task active anywhere

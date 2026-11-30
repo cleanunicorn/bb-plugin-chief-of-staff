@@ -12,7 +12,8 @@ import type { Tone } from "@/components/cos/viz";
 import { STAGES, stageColor, stageOf } from "@/components/cos/stages";
 import { STEP_TYPE_META, ShrinkGlyph, WorkflowCanvas, liveTone, type LiveStatus } from "@/components/cos/workflowCanvas";
 import { descendants, topoOrder, type Workflow } from "./src/workflow";
-import { OUTCOME_META } from "./src/outcome";
+import { OUTCOME_META, isFinished } from "./src/outcome";
+import { clipStart, errorText, repoName } from "./src/text";
 import { edgeCounts, loopBacks, taskEnd, type TaskUsage } from "@/components/cos/runModel";
 import { StepPanel, TaskOverview, TaskSummary } from "@/components/cos/taskRunView";
 import { Sheet, useSheetFocus } from "@/components/cos/sheet";
@@ -65,10 +66,6 @@ function useNow(intervalMs = 30_000): number {
   return now;
 }
 
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 function ErrorLine({ error }: { error: { message: string } | string | null }) {
   if (!error) return null;
   return (
@@ -102,11 +99,6 @@ function Empty({ icon, title, children, illustration = false }: { icon: string; 
 }
 
 // ---------- status helpers ----------
-
-/** "acme/app" → "app". */
-function repoName(repo: string): string {
-  return repo.split("/")[1] ?? repo;
-}
 
 function entryTone(e: RosterEntry): { tone: Tone; label: string; icon: string } {
   // A finished task reads by how it ended, never by whether an old error is still stored.
@@ -595,7 +587,6 @@ const THROUGHPUT_ID = "cos-throughput";
 const TASK_KEYS_HINT_ID = "cos-task-keys";
 /** cos_since's input on a first visit, when the query is off: valid, never sent. */
 const FIRST_VISIT = "1970-01-01T00:00:00.000Z";
-const isFinished = (e: RosterEntry) => e.detail === "done" || e.detail === "failed";
 /** Each item of the stage filter row: keeps its width in the phone's single scrolling row. */
 const FILTER_CHIP = "shrink-0 whitespace-nowrap";
 /** A Throughput number or day that opens the Finished section: text that reads as a link. */
@@ -606,9 +597,6 @@ type SinceState = { baseline: string | null; data: Since | undefined; pending: b
 
 /** Reasons can be whole error messages; the header keeps them to one short phrase. */
 const REASON_MAX = 80;
-function clip(text: string, max = REASON_MAX): string {
-  return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
-}
 
 /**
  * Why a failure ended, in the header: the card's reason, or the outcome's label when it has none ("Marked failed",
@@ -627,7 +615,7 @@ function FailureItem({ failure }: { failure: Since["failures"][number] }) {
   const why = failureWhy(failure);
   return (
     <li className="truncate" title={why ? `${label} — ${why}` : (label ?? undefined)}>
-      <span className="text-foreground">{label}</span>{why ? <> — {clip(why)}</> : null}
+      <span className="text-foreground">{label}</span>{why ? <> — {clipStart(why, REASON_MAX)}</> : null}
     </li>
   );
 }
@@ -648,7 +636,7 @@ function SinceLine({ baseline, data, nothingWaits, onShowFinished, now }: { base
         {data.shipped ? <button type="button" className={SINCE_LINK} onClick={onShowFinished}>{data.shipped} shipped</button> : null}
         {data.shipped && data.failed ? " · " : null}
         {data.failed ? <button type="button" className={SINCE_LINK} onClick={onShowFinished}>{data.failed} failed</button> : null}
-        {data.failed === 1 && first && failureWhy(first) ? <> (<span title={failureWhy(first)!}>{clip(failureWhy(first)!)}</span>)</> : null}
+        {data.failed === 1 && first && failureWhy(first) ? <> (<span title={failureWhy(first)!}>{clipStart(failureWhy(first)!, REASON_MAX)}</span>)</> : null}
         {nothingWaits ? <span className="text-muted-foreground"> · Nothing waits on you</span> : null}
       </p>
       {listed.length ? (

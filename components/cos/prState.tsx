@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { relative, toneColor, usePalette, type Tone } from "@/components/cos/viz";
 import { FILTER_ICON } from "@/components/cos/dashboardIcons";
+import { isFinished } from "../../src/outcome";
 import type { PrState } from "../../src/state";
 
 /** A roster entry's PR state: null when it has not been read yet. */
@@ -123,7 +124,6 @@ export interface PrListEntry {
   pr: PrInfo;
 }
 
-const isFinished = (e: PrListEntry) => e.detail === "done" || e.detail === "failed";
 const activityAt = (e: PrListEntry) => Date.parse(e.lastActivityAt ?? e.startedAt) || 0;
 
 /**

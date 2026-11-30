@@ -6,6 +6,7 @@ import { UrlLink, useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
 import type { PluginRpcResult } from "@get-bb/plugin-sdk/app";
 import { rpcContract } from "../../rpcContract";
 import { OUTCOME_META, endReason } from "../../src/outcome";
+import { errorText, repoName } from "../../src/text";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
@@ -22,8 +23,6 @@ import { inputClass } from "./fields";
 
 type Contract = typeof rpcContract;
 export type FinishedEntry = PluginRpcResult<Contract["cos_roster"]>["entries"][number];
-
-const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 type Roster = PluginRpcResult<Contract["cos_roster"]>;
 /** The Pipeline tab's roster query: every active task, then the first page of finished ones in `order`. */
@@ -97,11 +96,6 @@ export function useFinishedTasks(query: RosterQuery, order: FinishedOrder, onErr
     });
   }, [firstEntries]);
   return { query, entries, cursor, loadingOlder, loadOlder, failedCursor, orderLoaded, finishedTokens: query.data?.finishedTokens ?? null, setIssueSkipped };
-}
-
-/** "acme/app" → "app". */
-function repoName(repo: string): string {
-  return repo.split("/")[1] ?? repo;
 }
 
 function outcomeMeta(entry: FinishedEntry): { tone: Tone; label: string; icon: string } {

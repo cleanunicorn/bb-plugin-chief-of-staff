@@ -5,12 +5,12 @@
 // agent says explicitly when the step is finished.
 import type { NodeState, Nodes } from "./machine";
 import type { WorkItem } from "./state";
+import { clipEnd } from "./text";
 import { depths, isAuthoredAgent, isWriter, predecessors, stepById, topoOrder, type AgentStep, type AgentWork, type Workflow } from "./workflow";
 
 export const REPORT_TOOL = "cos_report";
 const CONTEXT_MAX = 8_000;
 const FEEDBACK_MAX = 12_000;
-const clip = (text: string, max: number) => (text.length > max ? `…${text.slice(-max)}` : text);
 
 /** "Plan → Build → (Review ∥ Docs) → Ship", with the current step in bold. */
 export function pipelineLine(wf: Workflow, current?: string): string {
@@ -39,9 +39,9 @@ export function inputReports(wf: Workflow, nodes: Nodes, stepId: string): string
     const reports = n.reports.filter((r): r is NonNullable<typeof r> => Boolean(r));
     if (reports.length) {
       const body = reports.length > 1 ? reports.map((r, i) => `#### Agent ${i + 1}\n${r.summary}`).join("\n\n") : reports[0]!.summary;
-      out.push(`### From ${s.name}\n${clip(body, CONTEXT_MAX)}`);
+      out.push(`### From ${s.name}\n${clipEnd(body, CONTEXT_MAX)}`);
     } else if (s.type === "check" && n.output) {
-      out.push(`### From ${s.name} (passed)\n\`\`\`\n${clip(n.output, 2_000)}\n\`\`\``);
+      out.push(`### From ${s.name} (passed)\n\`\`\`\n${clipEnd(n.output, 2_000)}\n\`\`\``);
     }
   }
   return out;
@@ -104,7 +104,7 @@ export function stepPrompt(item: WorkItem, step: AgentWork, agent: number, ctx: 
   }
   const inputs = inputReports(wf, item.nodes, step.id);
   if (inputs.length) lines.push(``, `### Input from earlier steps`, ...inputs);
-  if (node?.feedback) lines.push(``, `### Why this step runs again`, clip(node.feedback, FEEDBACK_MAX));
+  if (node?.feedback) lines.push(``, `### Why this step runs again`, clipEnd(node.feedback, FEEDBACK_MAX));
   lines.push(...contract(step, ctx.delivery, ctx.defaultBranch));
   return lines.join("\n");
 }

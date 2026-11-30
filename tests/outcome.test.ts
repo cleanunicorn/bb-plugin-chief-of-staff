@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { freshNode, type Nodes } from "../src/machine";
-import { describeOutcome, endSummary, finishedOutcome, MARKED_DONE, MARKED_FAILED, OUTCOME_META, OUTCOMES, PR_CLOSED_ERROR } from "../src/outcome";
+import { describeOutcome, endSummary, finishedOutcome, isFinished, MARKED_DONE, MARKED_FAILED, OUTCOME_META, OUTCOMES, PR_CLOSED_ERROR } from "../src/outcome";
 import { describeActivity } from "../src/roster";
 import { outcomeSchema } from "../rpcContract";
 import type { WorkItem } from "../src/state";
@@ -86,6 +86,12 @@ describe("finishedOutcome", () => {
 
   it("is null on active items", () => {
     for (const status of ["queued", "agent", "ci", "waiting_on_human"] as const) expect(finishedOutcome(item({ status }), null)).toBeNull();
+  });
+});
+
+describe("isFinished", () => {
+  it("is true for a done or failed roster entry, false for anything still going", () => {
+    expect(["done", "failed", "running", "waiting", "queued"].map((detail) => isFinished({ detail }))).toEqual([true, true, false, false, false]);
   });
 });
 

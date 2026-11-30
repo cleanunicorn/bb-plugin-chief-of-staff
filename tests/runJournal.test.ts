@@ -121,7 +121,7 @@ describe("step journal", () => {
 
   it("clips long details", () => {
     const { journal } = play([() => ({ type: "start" }), ended("build", report("done", "x".repeat(10_000)))]);
-    expect(journal.find((e) => e.kind === "reported")!.detail!.length).toBe(4_001);
+    expect(journal.find((e) => e.kind === "reported")!.detail!.length).toBe(4_000);
     const failed = play([() => ({ type: "start" }), ended("build", report("done", "Built")), () => ({ type: "check_result", step: "test", ok: false, output: "x".repeat(10_000) + "THE ERROR" })]);
     expect(failed.journal.find((e) => e.kind === "failed")!.detail!.endsWith("THE ERROR")).toBe(true);
   });

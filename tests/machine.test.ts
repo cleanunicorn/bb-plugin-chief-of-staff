@@ -1136,3 +1136,28 @@ describe("closing a task by hand (#47)", () => {
     expect([again.patch, again.effects, again.journal]).toEqual([{}, [], []]);
   });
 });
+
+describe("clipped text", () => {
+  const w = wf([
+    { id: "build", name: "Build", type: "agent", writes: true, next: ["test"] },
+    { id: "test", name: "Tests", type: "check", command: "npm test", onFail: "build" },
+  ]);
+
+  it("keeps the end of long feedback, at most 12,000 characters", () => {
+    const [started] = run(itemFor(w), { type: "start" });
+    const item = { ...started, nodes: { ...started.nodes, build: { ...started.nodes.build!, feedback: "§".repeat(12_001) } } };
+    const clipped = stepPrompt(item, agentWork(w.steps[0])!, 0).match(/…?§+/)![0];
+    expect(clipped.length).toBe(12_000);
+    expect(clipped.startsWith("…")).toBe(true);
+  });
+
+  it("keeps the end of a long failure in the journal, at most 4,000 characters", () => {
+    let item = itemFor(w);
+    [item] = run(item, { type: "start" });
+    [item] = run(item, ended("build", report(), item));
+    const t = transition(item, { type: "check_result", step: "test", ok: false, output: "x".repeat(5_000) }, DEFAULT_POLICY, NOW);
+    const failed = t.journal.find((e) => e.kind === "failed")!;
+    expect(failed.detail!.length).toBe(4_000);
+    expect(failed.detail!.startsWith("…")).toBe(true);
+  });
+});

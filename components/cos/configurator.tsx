@@ -9,6 +9,7 @@ import type { GeneralSettings } from "../../rpcContract";
 import type { RepoConfig } from "../../src/config";
 import { isPlaceholderRepo, repoKey } from "../../src/config";
 import { blankRepo, saveWarnings, detachWorkflow, generalSettingsProblems, inferIdentity, intakeHasNoFilter, loadRepos, parseRepoSlug, selectProject, serializeRepos, validateRepos } from "../../src/configModel";
+import { errorText } from "../../src/text";
 import { DEFAULT_DOCUMENT, parseWorkflows, problemKey, serializeWorkflows, workflowProblems } from "../../src/workflow";
 import type { WorkflowsDocument } from "../../src/workflow";
 import { WorkflowsEditor, type WorkflowReveal } from "./workflowEditor";
@@ -41,10 +42,6 @@ type Section = ConfigSection;
 /** "A", "A and B", "A, B and C". */
 function joinNames(names: readonly string[]): string {
   return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : (names[0] ?? "");
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 // ---------- repositories ----------
