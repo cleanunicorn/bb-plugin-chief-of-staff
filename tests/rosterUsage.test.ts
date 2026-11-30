@@ -8,6 +8,7 @@ import { countFinishedUsage, USAGE_BATCH, USAGE_BUSY_WAIT_MS, USAGE_RETRY_MS } f
 const roster = async (...args: Parameters<typeof buildRoster>) => (await buildRoster(...args)).entries;
 import { readThreadUsage, sumUsage, USAGE_CONCURRENCY } from "../src/threads";
 import { workflowSchema } from "../src/workflow";
+import { freshNode } from "../src/machine";
 import type { Cos } from "../src/context";
 
 const workflow = workflowSchema.parse({ id: "t", name: "Test", steps: [{ id: "build", name: "Build", type: "agent", writes: true, next: [] }] });
@@ -402,5 +403,20 @@ describe("usage in a task's run view", () => {
     expect(view("pending")).toMatchObject({ totalTokens: null, counted: false, threads: 1 });
     expect(view("live")).toBeNull();
     expect(t.calls).toHaveLength(0);
+  });
+});
+
+describe("itemRunDetail clipping", () => {
+  it("keeps the end of long task and step text, at most 6,000 characters", () => {
+    const t = setup();
+    const long = (c: string) => c.repeat(6_001);
+    const report = { outcome: "done" as const, summary: long("z"), at: NOW, via: "tool" as const };
+    t.add("long", { taskBody: long("x"), nodes: { build: { ...freshNode(), output: long("y"), feedback: long("w"), reports: [report] } } });
+    const detail = itemRunDetail(t.cos, t.store.getWorkItem("long")!);
+    const build = detail.steps.build!;
+    for (const text of [detail.task.body, build.output, build.feedback, build.reports[0]!.summary]) {
+      expect(text!.length).toBe(6_000);
+      expect(text!.startsWith("…")).toBe(true);
+    }
   });
 });

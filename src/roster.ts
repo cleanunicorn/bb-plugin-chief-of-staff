@@ -263,7 +263,7 @@ export function itemRunDetail(cos: Pick<Cos, "store">, item: WorkItem) {
       feedback: clipOutput(n.feedback),
       output: clipOutput(n.output),
       waitingReason: finished ? null : (n.waiting?.reason ?? null),
-      reports: n.reports.flatMap((r, agent) => (r ? [{ agent, outcome: r.outcome, summary: clipEnd(r.summary, OUTPUT_MAX), at: r.at }] : [])),
+      reports: n.reports.flatMap((r, agent) => (r ? [{ agent, outcome: r.outcome, summary: clipOutput(r.summary) ?? "", at: r.at }] : [])),
       threads: own,
     }];
   }));
