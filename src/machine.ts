@@ -900,39 +900,48 @@ export function transition(item: WorkItem, event: MachineEvent, policy: MachineP
     }
   }
 
-  // ---- schedule: start every pending step whose inputs are all done ----
+  // ---- passes ----
+  // The item's status after the event; no pass changes it.
   const status = "status" in ctx.patch ? ctx.patch.status : ctx.item.status;
-  const failed = status === "failed";
-  if (!failed) {
-    for (const id of topoOrder(ctx.wf)) {
-      const n = ctx.node(id);
-      if (n?.status !== "pending") continue;
-      if (predecessors(ctx.wf, id).every((p) => ctx.node(p)?.status === "done")) ctx.start(id);
-    }
-  }
+  startReadySteps(ctx, status);
+  finishIfDone(ctx, status);
+  clearRecoveredError(ctx, status);
+  return ctx.result();
+}
 
-  // ---- finished? ----
+/** Schedule: start every pending step whose inputs are all done. */
+function startReadySteps(ctx: TransitionContext, status: ItemStatus | undefined): void {
+  if (status === "failed") return;
+  for (const id of topoOrder(ctx.wf)) {
+    const n = ctx.node(id);
+    if (n?.status !== "pending") continue;
+    if (predecessors(ctx.wf, id).every((p) => ctx.node(p)?.status === "done")) ctx.start(id);
+  }
+}
+
+/** Finished? Every final step is done: the task is over, and the operator hears it. */
+function finishIfDone(ctx: TransitionContext, status: ItemStatus | undefined): void {
   const finals = finalSteps(ctx.wf);
-  if (status !== "done" && finals.every((id) => ctx.node(id)?.status === "done")) {
-    ctx.patch.finishedAt = ctx.iso;
-    ctx.patch.jobStartedAt = null;
-    const shipped = ctx.wf.steps.some((s) => s.type === "ship");
-    ctx.effects.push(shipped ? { type: "notify", title: `Shipped: ${label(ctx.item)}`, body: (ctx.patch.prUrl ?? ctx.item.prUrl) ? `Done: ${ctx.patch.prUrl ?? ctx.item.prUrl}` : "Workflow finished." } : { type: "notify", title: `Finished: ${label(ctx.item)}`, body: "Every step of the workflow is done." });
-  }
+  if (status === "done" || !finals.every((id) => ctx.node(id)?.status === "done")) return;
+  ctx.patch.finishedAt = ctx.iso;
+  ctx.patch.jobStartedAt = null;
+  const shipped = ctx.wf.steps.some((s) => s.type === "ship");
+  ctx.effects.push(shipped ? { type: "notify", title: `Shipped: ${label(ctx.item)}`, body: (ctx.patch.prUrl ?? ctx.item.prUrl) ? `Done: ${ctx.patch.prUrl ?? ctx.item.prUrl}` : "Workflow finished." } : { type: "notify", title: `Finished: ${label(ctx.item)}`, body: "Every step of the workflow is done." });
+}
 
-  // ---- recovered? ----
-  // On a running item lastError holds an effect error, a merge wait reason or
-  // an engine error. An effect error stays while its retry is pending; once no
-  // step holds one (a delivery went through, a report arrived, the operator
-  // retried, or it was resolved before this rule existed) the error is
-  // history and must not stay on the card next to "agent working".
-  const finishing = status === "done";
+/**
+ * Recovered? On a running item lastError holds an effect error, a merge wait
+ * reason or an engine error. An effect error stays while its retry is pending;
+ * once no step holds one (a delivery went through, a report arrived, the
+ * operator retried, or it was resolved before this rule existed) the error is
+ * history and must not stay on the card next to "agent working".
+ */
+function clearRecoveredError(ctx: TransitionContext, status: ItemStatus | undefined): void {
+  if (status === "failed" || status === "done") return;
   const mergeWait = ctx.wf.steps.some((s) => s.type === "ship" && (ctx.node(s.id)?.phase === "ready" || ctx.node(s.id)?.phase === "merging"));
-  if (!failed && !finishing && !mergeWait && ctx.item.lastError && !ctx.item.lastError.startsWith(ENGINE_ERROR_PREFIX) && !("lastError" in ctx.patch) && !Object.values(ctx.nodes).some(holdsRetry)) {
+  if (!mergeWait && ctx.item.lastError && !ctx.item.lastError.startsWith(ENGINE_ERROR_PREFIX) && !("lastError" in ctx.patch) && !Object.values(ctx.nodes).some(holdsRetry)) {
     ctx.patch.lastError = null;
   }
-
-  return ctx.result();
 }
 
 /** Why a queued task waits while its repo and the global limit leave no free slot. */
