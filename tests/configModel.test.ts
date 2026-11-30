@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { parseRepos } from "../src/config";
 import type { RepoConfig } from "../src/config";
+import { workflowForRepo } from "../src/context";
+import { addWorkflows, parseWorkflows, serializeWorkflows, type WorkflowsDocument } from "../src/workflow";
 import { blankRepo, saveWarnings, detachWorkflow, generalSettingsProblems, inferIdentity, loadRepos, parseList, parseRepoSlug, selectProject, serializeRepos, validateRepos } from "../src/configModel";
 
 const reposJson = JSON.stringify({
@@ -88,11 +90,38 @@ describe("configModel", () => {
     expect(validateRepos([{ ...loaded.items[0]!, projectId: "" }])[0]).toBeTruthy();
   });
 
-  it("loads legacy entries with their old keys folded in", () => {
-    const loaded = loadRepos(JSON.stringify({ repos: [{ projectId: "p", checkCommand: "make test", allow: { intake: false } }] }));
+  it("loads 0.4.2 entries with their old keys folded in and a workflow of their own", () => {
+    const loaded = loadRepos(JSON.stringify({ repos: [{ projectId: "p", checkCommand: "make test", allow: { intake: false } }, { owner: "acme", repo: "app", projectId: "q", mergeFilter: { requireApproval: false } }] }));
     if (!loaded.ok) throw new Error(loaded.error);
-    expect(loaded.items[0]).toMatchObject({ intake: false });
-    expect(loaded.items[0]!.workflow).toBeUndefined();
+    expect(loaded.items[0]).toMatchObject({ intake: false, workflow: "repo-p" });
+    expect(loaded.items[1]).toMatchObject({ intake: true, workflow: "repo-acme-app" });
+    expect(loaded.workflows.map((w) => [w.id, w.name])).toEqual([["repo-p", "p (converted)"], ["repo-acme-app", "acme/app (converted)"]]);
+    expect(loaded.workflows[0]!.steps.find((s) => s.type === "check")).toMatchObject({ command: "make test" });
+  });
+
+  it("saves a 0.4.2 entry as a repository and a workflow that run the same, without the old keys", () => {
+    const legacy = { owner: "acme", repo: "app", projectId: "p", checkCommand: "npm test", mergeFilter: { requireApproval: false }, allow: { intake: false, openPr: true } };
+    const raw = JSON.stringify({ repos: [legacy] });
+    const before = parseRepos(raw);
+    if (!before.ok) throw new Error(before.error);
+    const stored = parseWorkflows("");
+    if (!stored.ok) throw new Error(stored.error);
+    const effective = (repos: RepoConfig[], doc: WorkflowsDocument) => workflowForRepo({ workflows: doc }, repos[0]);
+
+    const loaded = loadRepos(raw);
+    if (!loaded.ok) throw new Error(loaded.error);
+    const savedRepos = serializeRepos(loaded.items);
+    const savedWorkflows = serializeWorkflows(addWorkflows(stored.value, loaded.workflows));
+    for (const gone of ["checkCommand", "mergeFilter", "allow"]) expect(JSON.parse(savedRepos).repos[0]).not.toHaveProperty(gone);
+
+    const after = parseRepos(savedRepos);
+    const afterDoc = parseWorkflows(savedWorkflows);
+    if (!after.ok || !afterDoc.ok) throw new Error("does not load");
+    expect(after.workflows).toEqual([]);
+    expect(after.warnings).toEqual([]);
+    expect(after.value[0]!.intake).toBe(false);
+    expect(effective(after.value, afterDoc.value)).toEqual(effective(before.value, addWorkflows(stored.value, before.workflows)));
+    expect(effective(after.value, afterDoc.value).steps.find((s) => s.type === "check")).toMatchObject({ command: "npm test" });
   });
 
   it("validates missing identity, duplicates and project", () => {

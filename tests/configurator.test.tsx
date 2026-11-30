@@ -1276,6 +1276,47 @@ describe("removing items and workflows (#66)", () => {
   });
 });
 
+describe("repositories from 0.4.2", () => {
+  const legacy = { owner: "acme", repo: "app", projectId: "proj_1", checkCommand: "npm test", mergeFilter: { requireApproval: false }, allow: { intake: false } };
+  const repoWorkflow = () => field("Workflow for this repository") as HTMLSelectElement;
+  const NOTE = "Converted from 0.4.2 settings: “acme/app (converted)” is a workflow built from the repository's check command and merge approval. Save to store it.";
+
+  it("shows the workflow built from a repository's old keys and saves it with the repository", async () => {
+    mocks.config.repos = JSON.stringify({ repos: [legacy] });
+    await mount(<Configurator initialSection="repos" />);
+    expect(text()).toContain(NOTE);
+    expect(unsavedSections()).toEqual(["Workflows", "Repositories1"]);
+    await click(container.querySelector("article button[aria-expanded]")!);
+    expect(repoWorkflow().value).toBe("repo-acme-app");
+    expect(repoWorkflow().selectedOptions[0]!.textContent).toBe("acme/app (converted)");
+
+    await click(button("Save changes"));
+    const [method, input] = mocks.call.mock.calls[0] as [string, { repos: string; workflow: string }];
+    expect(method).toBe("cos_set_config");
+    expect(JSON.parse(input.repos).repos).toEqual([expect.objectContaining({ owner: "acme", repo: "app", intake: false, workflow: "repo-acme-app" })]);
+    for (const gone of ["checkCommand", "mergeFilter", "allow"]) expect(JSON.parse(input.repos).repos[0]).not.toHaveProperty(gone);
+    const saved = JSON.parse(input.workflow) as { workflows: { id: string; steps: { type: string; command?: string; requireApproval?: boolean }[] }[]; default: string };
+    expect(saved.workflows.map((w) => w.id)).toEqual([DEFAULT_DOCUMENT.default, "repo-acme-app"]);
+    expect(saved.default).toBe(DEFAULT_DOCUMENT.default);
+    expect(saved.workflows[1]!.steps.find((st) => st.type === "check")).toMatchObject({ command: "npm test" });
+    expect(saved.workflows[1]!.steps.find((st) => st.type === "ship")).toMatchObject({ requireApproval: false });
+    // Reloaded, the saved documents hold no old keys: nothing left to convert.
+    expect(text()).not.toContain(NOTE);
+    expect(unsavedSections()).toEqual([]);
+  });
+
+  it("does not save a converted repository while the workflows do not load", async () => {
+    mocks.config = { repos: JSON.stringify({ repos: [legacy] }), workflow: JSON.stringify({ workflow: { plan: { enabled: false } } }) };
+    await mount(<Configurator initialSection="repos" />);
+    expect(text()).not.toContain(NOTE);
+    expect(unsavedSections()).toEqual([]);
+    await click(container.querySelector("article button[aria-expanded]")!);
+    expect(text()).toContain("its workflow, built from its 0.4.2 settings, is saved with the workflows, which do not load: repair them in Advanced JSON first");
+    await setValue(field("Max concurrent tasks"), "3");
+    expect(button("Save changes").disabled).toBe(true);
+  });
+});
+
 // ---------- repository intake, model suggestions, token removal ----------
 
 const openFirstRepo = () => click(container.querySelector("article button[aria-expanded]")!);

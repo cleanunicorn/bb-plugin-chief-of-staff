@@ -9,7 +9,7 @@ import type { GeneralSettings } from "../../rpcContract";
 import type { RepoConfig } from "../../src/config";
 import { isPlaceholderRepo, repoKey } from "../../src/config";
 import { blankRepo, saveWarnings, detachWorkflow, generalSettingsProblems, inferIdentity, intakeHasNoFilter, loadRepos, parseRepoSlug, selectProject, serializeRepos, validateRepos } from "../../src/configModel";
-import { DEFAULT_DOCUMENT, parseWorkflows, problemKey, serializeWorkflows, workflowProblems } from "../../src/workflow";
+import { DEFAULT_DOCUMENT, addWorkflows, parseWorkflows, problemKey, serializeWorkflows, workflowProblems } from "../../src/workflow";
 import type { WorkflowsDocument } from "../../src/workflow";
 import { WorkflowsEditor, type WorkflowReveal } from "./workflowEditor";
 import { ModelInput } from "./modelFields";
@@ -156,17 +156,15 @@ function RepoEditor({ repo, index, problems, open, onToggle, onChange, onRemove,
   const title = repo.owner && repo.repo ? repoKey(repo) : `Repository ${index + 1}`;
   const placeholder = isPlaceholderRepo(repo);
   const noFilter = !placeholder && intakeHasNoFilter(repo);
-  const workflowValue = typeof repo.workflow === "string" ? repo.workflow : repo.workflow ? "__legacy" : "";
-  const legacyOption = repo.workflow && typeof repo.workflow !== "string" ? [{ value: "__legacy", label: "Converted from the old stage settings" }] : [];
+  const workflowValue = repo.workflow ?? "";
   // Without a loaded workflow document there is no default to name, so show only what is stored.
   const workflowOptions = workflows
     ? [
         { value: "", label: `Default (${workflows.workflows.find((w) => w.id === workflows.default)?.name ?? workflows.default})` },
         ...workflows.workflows.map((w) => ({ value: w.id, label: w.name })),
-        ...(typeof repo.workflow === "string" && !workflows.workflows.some((w) => w.id === repo.workflow) ? [{ value: repo.workflow, label: `Missing: ${repo.workflow} (runs the default)` }] : []),
-        ...legacyOption,
+        ...(repo.workflow && !workflows.workflows.some((w) => w.id === repo.workflow) ? [{ value: repo.workflow, label: `Missing: ${repo.workflow} (runs the default)` }] : []),
       ]
-    : [{ value: "", label: "Default" }, ...(typeof repo.workflow === "string" && repo.workflow ? [{ value: repo.workflow, label: repo.workflow }] : []), ...legacyOption];
+    : [{ value: "", label: "Default" }, ...(repo.workflow ? [{ value: repo.workflow, label: repo.workflow }] : [])];
   return (
     <article className={cn("rounded-lg border bg-background", problems.length ? "border-destructive/60" : "border-border")}>
       <header className="flex flex-wrap items-center gap-2 px-3 py-2.5">
@@ -246,7 +244,7 @@ function RepoEditor({ repo, index, problems, open, onToggle, onChange, onRemove,
           </Group>
           <Group title="Workflow" icon="Workflow" cols={2}>
             <Field label="Workflow for this repository" hint={workflows ? "Edit workflows under Workflows. Tasks keep the workflow they started with." : "The stored workflows do not load, so this cannot be changed. Fix them in Advanced JSON."}>
-              {(id) => <Select id={id} value={workflowValue} disabled={!workflows} onChange={(v) => set("workflow", v === "__legacy" ? repo.workflow : v || undefined)} options={workflowOptions} />}
+              {(id) => <Select id={id} value={workflowValue} disabled={!workflows} onChange={(v) => set("workflow", v || undefined)} options={workflowOptions} />}
             </Field>
           </Group>
           <Group title="Pull requests" icon="GitPullRequest" cols={2}>
@@ -518,14 +516,22 @@ export function Configurator({
   const workflowError = loadedWorkflow && !loadedWorkflow.ok ? loadedWorkflow.error : null;
   const reposBlocked = reposError !== null;
   const workflowBlocked = workflowError !== null;
-  const workflowDraft: WorkflowsDocument = workflow ?? (loadedWorkflow?.ok ? loadedWorkflow.value : DEFAULT_DOCUMENT);
+  // Repositories from 0.4.2 point at workflows built from their old keys; until saved, those are drafts in both documents.
+  const converted = useMemo(() => (loadedRepos?.ok && loadedWorkflow?.ok ? loadedRepos.workflows : []), [loadedRepos, loadedWorkflow]);
+  const workflowDraft: WorkflowsDocument = workflow ?? (loadedWorkflow?.ok ? addWorkflows(loadedWorkflow.value, converted) : DEFAULT_DOCUMENT);
 
   const projects = useMemo(() => settings.data?.projects ?? [], [settings.data]);
   // Entries saved without owner/repo show the repository inferred from their project.
   const repoDraft = useMemo(() => repos ?? (loadedRepos?.ok ? loadedRepos.items.map((r) => repoKeys.carry(r, inferIdentity(r, projects))) : []), [repos, loadedRepos, projects, repoKeys]);
   const generalDraft = loadedGeneral ? { ...loadedGeneral, ...general } : null;
   const generalChanges = useMemo(() => general ?? {}, [general]);
-  const dirty = { repos: !reposBlocked && repos !== null, general: general !== null, workflow: !workflowBlocked && workflow !== null };
+  const dirty = { repos: !reposBlocked && (repos !== null || converted.length > 0), general: general !== null, workflow: !workflowBlocked && (workflow !== null || converted.length > 0) };
+  // The workflows built for 0.4.2 repositories are saved with the workflow document; while it does not load, a
+  // repository pointing at one cannot be saved, or it would run the default.
+  const unsavable = useMemo(() => new Set(workflowBlocked && loadedRepos?.ok ? loadedRepos.workflows.map((w) => w.id) : []), [workflowBlocked, loadedRepos]);
+  const conversionNote = converted.length
+    ? `Converted from 0.4.2 settings: ${converted.map((w) => `“${w.name}”`).join(", ")} ${converted.length === 1 ? "is a workflow" : "are workflows"} built from the repository's check command and merge approval. Save to store ${converted.length === 1 ? "it" : "them"}.`
+    : null;
   const visualDirty = dirty.repos || dirty.general || dirty.workflow;
   const advancedDirty = advancedRepos !== null || advancedWorkflow !== null;
   // An edited JSON document is checked with the parsers the server uses (its repositories check is stricter
@@ -546,7 +552,13 @@ export function Configurator({
     if (workflowBlocked) setWorkflow(null);
   }, [workflowBlocked, setWorkflow]);
 
-  const repoIssues = useMemo(() => validateRepos(repoDraft), [repoDraft]);
+  const repoIssues = useMemo(() => {
+    const issues = validateRepos(repoDraft);
+    repoDraft.forEach((r, i) => {
+      if (r.workflow && unsavable.has(r.workflow)) (issues[i] ??= []).push("its workflow, built from its 0.4.2 settings, is saved with the workflows, which do not load: repair them in Advanced JSON first");
+    });
+    return issues;
+  }, [repoDraft, unsavable]);
   const workflowIssues = useMemo(() => workflowProblems(workflowDraft), [workflowDraft]);
   // Only what would be sent: a loaded value out of range must not block other edits.
   const generalIssues = useMemo(() => generalSettingsProblems(generalChanges), [generalChanges]);
@@ -587,8 +599,7 @@ export function Configurator({
   const usedBy = useMemo(() => {
     const out: Record<string, string[]> = {};
     for (const r of repoDraft) {
-      const id = typeof r.workflow === "string" ? r.workflow : r.workflow ? null : workflowDraft.default;
-      if (id) (out[id] ??= []).push(repoKey(r) || r.projectId);
+      (out[r.workflow || workflowDraft.default] ??= []).push(repoKey(r) || r.projectId);
     }
     return out;
   }, [repoDraft, workflowDraft]);
@@ -819,6 +830,7 @@ export function Configurator({
           // Inert, not unmounted, so the editors keep their place while the JSON draft is pending.
           <div ref={content} className={cn("flex flex-col gap-3", advancedDirty && "opacity-50")} inert={advancedDirty}>
             {section === "workflow" && workflowBlocked ? <BlockedDocument title="Workflows" error={workflowError} locked={anyDirty} onOpenAdvanced={openAdvanced} /> : null}
+            {(section === "workflow" && !workflowBlocked) || (section === "repos" && !reposBlocked) ? <Problems tone="warning" items={conversionNote ? [conversionNote] : []} /> : null}
             {section === "workflow" && !workflowBlocked ? <WorkflowsEditor doc={workflowDraft} onChange={editWorkflow} usedBy={usedBy} onDelete={detachRepos} problems={workflowIssues} reveal={reveal ?? undefined} /> : null}
             {section === "repos" && reposBlocked ? <BlockedDocument title="Repositories" error={reposError} locked={anyDirty} onOpenAdvanced={openAdvanced} /> : null}
             {section === "repos" && !reposBlocked ? (
