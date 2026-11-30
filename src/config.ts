@@ -91,13 +91,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * (`verify.command`) and merge approval (`ship.requireApproval`) of per-repo
  * stage settings, which win. `delivery` is null when it says nothing, and
  * always for an entry that names a workflow. `ignored` lists the stage
- * settings that have no equivalent ("review.enabled"). `error` is set when
+ * settings that have no equivalent ("review.enabled"); `reenabled` is true
+ * when one of them switched a stage off, which now runs. `error` is set when
  * they cannot make a workflow (a check command too long for a check step).
  */
-export function legacyDelivery(entry: unknown): { delivery: LegacyDelivery | null; ignored: string[]; error?: string } {
-  if (!isRecord(entry) || typeof entry.workflow === "string") return { delivery: null, ignored: [] };
+export function legacyDelivery(entry: unknown): { delivery: LegacyDelivery | null; ignored: string[]; reenabled: boolean; error?: string } {
+  if (!isRecord(entry) || typeof entry.workflow === "string") return { delivery: null, ignored: [], reenabled: false };
   const delivery: LegacyDelivery = {};
   const ignored: string[] = [];
+  let reenabled = false;
   if (typeof entry.checkCommand === "string" && entry.checkCommand.trim()) delivery.checkCommand = entry.checkCommand.trim();
   if (isRecord(entry.mergeFilter) && entry.mergeFilter.requireApproval === false) delivery.requireApproval = false;
   if (isRecord(entry.workflow)) {
@@ -113,12 +115,13 @@ export function legacyDelivery(entry: unknown): { delivery: LegacyDelivery | nul
           delivery.requireApproval = value;
         } else {
           ignored.push(`${stage}.${field}`);
+          if (field === "enabled" && value === false) reenabled = true;
         }
       }
     }
   }
-  if (delivery.checkCommand && delivery.checkCommand.length > CHECK_COMMAND_MAX) return { delivery: null, ignored, error: `the check command is longer than ${CHECK_COMMAND_MAX} characters` };
-  return { delivery: Object.keys(delivery).length ? delivery : null, ignored };
+  if (delivery.checkCommand && delivery.checkCommand.length > CHECK_COMMAND_MAX) return { delivery: null, ignored, reenabled, error: `the check command is longer than ${CHECK_COMMAND_MAX} characters` };
+  return { delivery: Object.keys(delivery).length ? delivery : null, ignored, reenabled };
 }
 
 /**
@@ -209,7 +212,7 @@ export function parseRepos(raw: string, projects?: ProjectRemotes): ReposResult 
       warnings.push("placeholder repo entry ignored");
       continue;
     }
-    const { delivery, ignored, error } = legacyDelivery(rawEntries[i]);
+    const { delivery, ignored, reenabled, error } = legacyDelivery(rawEntries[i]);
     if (error) return { ok: false, error: `repos.${i}: ${error}` };
     const remote = projects?.has(entry.projectId) ? parseGitHubRemote(projects.get(entry.projectId)) : null;
     const owner = entry.owner ?? remote?.owner;
@@ -234,8 +237,7 @@ export function parseRepos(raw: string, projects?: ProjectRemotes): ReposResult 
     }
     seen.add(key);
     if (ignored.length) {
-      const reenabled = ignored.some((f) => f.endsWith(".enabled")) ? " (a step they switched off runs again)" : "";
-      warnings.push(`${key}: the old stage settings ${ignored.join(", ")} are ignored${reenabled}; only the check command and merge approval are kept`);
+      warnings.push(`${key}: the old stage settings ${ignored.join(", ")} are ignored${reenabled ? " (a step they switched off runs again)" : ""}; only the check command and merge approval are kept`);
     }
     if (delivery) {
       // A stored workflow with the same id wins (addWorkflows), as it does once this one is saved.
