@@ -23,7 +23,7 @@ vi.mock("../components/ui/icon", () => ({ Icon: () => null }));
 vi.mock("../components/cos/configurator", () => ({ Configurator: () => null }));
 vi.mock("../components/cos/question", () => ({ QuestionSheet: () => null }));
 vi.mock("@xyflow/react/dist/style.css", () => ({}));
-import { PipelineTab } from "../app";
+import { PipelineTab } from "../components/cos/pipelineTab";
 import { entry } from "./helpers/roster";
 
 const NOW = Date.parse("2026-11-10T10:00:00Z");

@@ -24,8 +24,8 @@ vi.mock("../components/ui/icon", () => ({ Icon: () => null }));
 vi.mock("../components/cos/configurator", () => ({ Configurator: () => null }));
 vi.mock("../components/cos/question", () => ({ QuestionSheet: () => null }));
 vi.mock("@xyflow/react/dist/style.css", () => ({}));
-import { PipelineTab } from "../app";
 import { PHONE_VIEWPORT_QUERY, SHORT_VIEWPORT_QUERY } from "../components/cos/workflowSheet";
+import { PipelineTab } from "../components/cos/pipelineTab";
 import { entry } from "./helpers/roster";
 
 const TITLE = "cleanunicorn/bb-plugin-chief-of-staff#118 Workflow sheet header hides the task name at phone width";
