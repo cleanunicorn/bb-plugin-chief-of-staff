@@ -5,7 +5,7 @@ import { blankRepo, saveWarnings, detachWorkflow, generalSettingsProblems, infer
 
 const reposJson = JSON.stringify({
   repos: [
-    { owner: "acme", repo: "app", projectId: "proj_1", issueFilter: { labels: ["agent-ready"] }, workflow: { review: { enabled: false } } },
+    { owner: "acme", repo: "app", projectId: "proj_1", issueFilter: { labels: ["agent-ready"] }, workflow: "careful" },
     { owner: "acme", repo: "api", projectId: "proj_2" },
   ],
 });
@@ -17,7 +17,7 @@ describe("configModel", () => {
     expect(loaded.items).toHaveLength(2);
     expect(loaded.items[1]!.maxConcurrent).toBe(2);
     expect(loaded.items[1]!.intake).toBe(true);
-    expect(loaded.items[0]!.workflow).toEqual({ review: { enabled: false } });
+    expect(loaded.items[0]!.workflow).toBe("careful");
     const again = loadRepos(serializeRepos(loaded.items));
     expect(again).toEqual(loaded);
     const server = parseRepos(serializeRepos(loaded.items));
