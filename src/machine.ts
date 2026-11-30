@@ -274,103 +274,124 @@ const WAIT_TITLE: Record<WaitingKind, string> = {
 /** lastError of a task failed because its pull request was closed without merging (defined in ./outcome). */
 export { PR_CLOSED_ERROR };
 
-export function transition(item: WorkItem, event: MachineEvent, policy: MachinePolicy = DEFAULT_POLICY, now: Date = new Date()): Transition {
-  const wf = item.workflow;
-  const nodes: Nodes = Object.fromEntries(Object.entries(item.nodes).map(([k, v]) => [k, { ...v, reports: [...v.reports], nudges: [...v.nudges] }]));
-  for (const s of wf.steps) if (!nodes[s.id]) nodes[s.id] = freshNode();
-  const effects: Effect[] = [];
-  const journal: JournalEntry[] = [];
-  const patch: Partial<WorkItem> = {};
-  const iso = now.toISOString();
-  const step = (id: string) => stepById(wf, id);
-  const node = (id: string) => nodes[id];
-  const note = (kind: JournalKind, id: string, detail: string | null | undefined, extra: Partial<Pick<JournalEntry, "agent" | "from" | "to">> = {}) =>
-    journal.push({ kind, step: id, round: node(id)?.round ?? 0, ...extra, detail: clipDetail(detail, kind === "failed" || kind === "passed") });
+/**
+ * One call of `transition`: the item, the step states, patch, effects and
+ * journal it builds, and the primitives that change them. Built once per call.
+ * `nodes`, `patch` and `effects` stay the same objects for the whole call: the
+ * passes test which keys the patch holds (`"status" in patch`), and `retry`
+ * marks the effects `start` has just pushed.
+ */
+class TransitionContext {
+  readonly wf: Workflow;
+  readonly nodes: Nodes;
+  readonly effects: Effect[] = [];
+  readonly journal: JournalEntry[] = [];
+  readonly patch: Partial<WorkItem> = {};
+  readonly iso: string;
 
-  if ((item.status === "done" || item.status === "failed") && !CLOSED_EVENTS[item.status].includes(event.type)) return { nodes, patch, effects, journal };
+  constructor(readonly item: WorkItem, readonly policy: MachinePolicy, readonly now: Date) {
+    this.wf = item.workflow;
+    this.nodes = Object.fromEntries(Object.entries(item.nodes).map(([k, v]) => [k, { ...v, reports: [...v.reports], nudges: [...v.nudges] }]));
+    for (const s of this.wf.steps) if (!this.nodes[s.id]) this.nodes[s.id] = freshNode();
+    this.iso = now.toISOString();
+  }
 
-  // ---- primitives ----
+  result(): Transition {
+    return { nodes: this.nodes, patch: this.patch, effects: this.effects, journal: this.journal };
+  }
 
-  const start = (id: string) => {
-    const s = step(id);
-    const n = node(id);
+  step(id: string) {
+    return stepById(this.wf, id);
+  }
+
+  node(id: string) {
+    return this.nodes[id];
+  }
+
+  note(kind: JournalKind, id: string, detail: string | null | undefined, extra: Partial<Pick<JournalEntry, "agent" | "from" | "to">> = {}) {
+    this.journal.push({ kind, step: id, round: this.node(id)?.round ?? 0, ...extra, detail: clipDetail(detail, kind === "failed" || kind === "passed") });
+  }
+
+  start(id: string) {
+    const s = this.step(id);
+    const n = this.node(id);
     if (!s || !n) return;
     const count = agentsOf(s);
-    Object.assign(n, { agentRetries: {}, deliveries: {}, limits: undefined, limitCount: undefined, status: "running", round: n.round + 1, reports: Array(count).fill(null), nudges: Array(count).fill(0), waiting: null, phase: null, retry: null, startedAt: iso, finishedAt: null });
-    note("started", id, n.feedback);
-    if (agentWork(s)) for (let i = 0; i < count; i++) effects.push({ type: "agent", step: id, agent: i, kind: "start" });
+    Object.assign(n, { agentRetries: {}, deliveries: {}, limits: undefined, limitCount: undefined, status: "running", round: n.round + 1, reports: Array(count).fill(null), nudges: Array(count).fill(0), waiting: null, phase: null, retry: null, startedAt: this.iso, finishedAt: null });
+    this.note("started", id, n.feedback);
+    if (agentWork(s)) for (let i = 0; i < count; i++) this.effects.push({ type: "agent", step: id, agent: i, kind: "start" });
     else if (s.type === "model") {
       // Fixed: nothing to run; agent steps after it read its settings when they spawn.
-      Object.assign(n, { status: "done", finishedAt: iso });
-      note("passed", id, null);
+      Object.assign(n, { status: "done", finishedAt: this.iso });
+      this.note("passed", id, null);
     } else if (s.type === "check") {
-      patch.jobStartedAt = iso;
-      effects.push({ type: "check", step: id });
+      this.patch.jobStartedAt = this.iso;
+      this.effects.push({ type: "check", step: id });
     } else {
       n.phase = "pushing";
-      patch.jobStartedAt = iso;
-      effects.push({ type: "ship", step: id });
+      this.patch.jobStartedAt = this.iso;
+      this.effects.push({ type: "ship", step: id });
     }
-  };
+  }
 
-  const complete = (id: string, how: string | null = null) => {
-    const n = node(id);
+  complete(id: string, how: string | null = null) {
+    const n = this.node(id);
     if (!n) return;
-    note("passed", id, how ?? (step(id)?.type === "check" ? n.output : null));
-    Object.assign(n, { status: "done", waiting: null, feedback: null, phase: null, retry: null, agentRetries: {}, limits: undefined, finishedAt: iso });
-  };
+    this.note("passed", id, how ?? (this.step(id)?.type === "check" ? n.output : null));
+    Object.assign(n, { status: "done", waiting: null, feedback: null, phase: null, retry: null, agentRetries: {}, limits: undefined, finishedAt: this.iso });
+  }
 
-  const wait = (id: string, kind: WaitingKind, reason: string, agent?: number) => {
-    const n = node(id);
+  wait(id: string, kind: WaitingKind, reason: string, agent?: number) {
+    const n = this.node(id);
     if (!n) return;
     n.status = "waiting";
     n.waiting = { kind, reason: reason.slice(0, 600), ...(agent !== undefined ? { agent } : {}), ...(kind === "question" && reason.length > 600 ? { question: reason.slice(0, QUESTION_MAX) } : {}) };
-    note("waiting", id, reason);
-    effects.push({ type: "notify", title: `${WAIT_TITLE[kind]}: ${label(item)}`, body: `${step(id)?.name ?? id}: ${reason}`.slice(0, 500) });
-  };
+    this.note("waiting", id, reason);
+    this.effects.push({ type: "notify", title: `${WAIT_TITLE[kind]}: ${label(this.item)}`, body: `${this.step(id)?.name ?? id}: ${reason}`.slice(0, 500) });
+  }
 
   /** Reset `target` and everything after it; `target` re-runs with `feedback`. */
   /** `by`: the step whose failure or revision caused the reset; null when you re-ran it. */
-  const resetFrom = (target: string, feedback: string | null, by: string | null) => {
-    for (const d of descendants(wf, target)) {
-      const n = node(d);
+  resetFrom(target: string, feedback: string | null, by: string | null) {
+    for (const d of descendants(this.wf, target)) {
+      const n = this.node(d);
       if (!n) continue;
       // Work in progress downstream is thrown away: say so. The target re-runs and the step that caused the reset has its own entry.
-      if ((n.status === "running" || n.status === "waiting") && d !== by && d !== target) note("interrupted", d, null, { ...(by ? { from: by } : {}), to: target });
+      if ((n.status === "running" || n.status === "waiting") && d !== by && d !== target) this.note("interrupted", d, null, { ...(by ? { from: by } : {}), to: target });
       Object.assign(n, { ...freshNode(), round: n.round, attempts: n.attempts, output: n.output });
     }
-    const t = node(target);
+    const t = this.node(target);
     if (t) t.feedback = feedback;
-  };
+  }
 
   /** A step failed (verdict, check, CI): loop back on budget, else ask a person. */
-  const fail = (id: string, detail: string) => {
-    const s = step(id);
-    const n = node(id);
+  fail(id: string, detail: string) {
+    const s = this.step(id);
+    const n = this.node(id);
     if (!s || !n) return;
     n.attempts += 1;
     n.output = detail.slice(-12_000);
     const loops = Boolean(s.onFail && n.attempts <= limitOf(s));
-    note("failed", id, detail, loops ? { from: id, to: s.onFail } : {});
+    this.note("failed", id, detail, loops ? { from: id, to: s.onFail } : {});
     if (s.onFail && loops) {
-      resetFrom(s.onFail, `${s.name} failed:\n\n${detail}`.slice(-12_000), id);
+      this.resetFrom(s.onFail, `${s.name} failed:\n\n${detail}`.slice(-12_000), id);
       return;
     }
     const why = s.onFail ? `failed ${n.attempts} time(s), past its limit of ${limitOf(s)}` : "failed";
-    wait(id, "escalation", `${s.name} ${why}. Approve to continue anyway, or send instructions back.`);
-  };
+    this.wait(id, "escalation", `${s.name} ${why}. Approve to continue anyway, or send instructions back.`);
+  }
 
   /** The agent's turn is moving again (or over): it no longer waits out a usage limit. */
-  const clearLimit = (n: NodeState, agent: number) => {
+  clearLimit(n: NodeState, agent: number) {
     if (!n.limits?.[agent]) return;
     n.limits = { ...n.limits };
     delete n.limits[agent];
-  };
+  }
 
   /** Every agent on an agent step has reported: pass it on, gate it, or fail it. */
-  const agentStepFinished = (id: string) => {
-    const s = agentWork(step(id));
-    const n = node(id);
+  agentStepFinished(id: string) {
+    const s = agentWork(this.step(id));
+    const n = this.node(id);
     if (!s || !n) return;
     // Already done on the default branch: Chief of Staff checks the evidence before anything else happens.
     // A step with an approval gate only verifies first: nothing is closed until a person approves.
@@ -378,30 +399,34 @@ export function transition(item: WorkItem, event: MachineEvent, policy: MachineP
     if (n.reports.some((r) => r?.outcome === "resolved")) {
       // Agents disagree (another found it failing, or still to do): a person decides; nothing is closed.
       const other = n.reports.find((r) => r && r.outcome !== "resolved");
-      if (other) return wait(id, "escalation", `Agents disagree: some reported the task already resolved, another reported "${other.outcome}". Approve to continue the workflow, or send the agents instructions. It said: ${other.summary}`);
+      if (other) return this.wait(id, "escalation", `Agents disagree: some reported the task already resolved, another reported "${other.outcome}". Approve to continue the workflow, or send the agents instructions. It said: ${other.summary}`);
       n.phase = s.approval ? "resolving" : "closing";
-      effects.push({ type: "resolve", step: id });
+      this.effects.push({ type: "resolve", step: id });
       return;
     }
     if (failed.length) {
-      if (s.verdict) return fail(id, failed.map((r) => r!.summary).join("\n\n---\n\n"));
-      return wait(id, "escalation", `The agent reported it could not finish: ${failed[0]!.summary}`);
+      if (s.verdict) return this.fail(id, failed.map((r) => r!.summary).join("\n\n---\n\n"));
+      return this.wait(id, "escalation", `The agent reported it could not finish: ${failed[0]!.summary}`);
     }
-    if (s.picksModel && !pickedModel(n)) return wait(id, "escalation", "The agent did not pick a model. Approve to continue with the current model, or send it instructions.");
-    if (s.chooses.length && !chosenModel(s, n)) return wait(id, "escalation", `The agent did not pick one of the model choices (${s.chooses.map((c) => c.id).join(", ")}). Approve to continue with the current model, or send it instructions.`);
-    if (s.approval) return wait(id, "approval", `${s.name} is ready for your approval.`);
-    complete(id);
-  };
+    if (s.picksModel && !pickedModel(n)) return this.wait(id, "escalation", "The agent did not pick a model. Approve to continue with the current model, or send it instructions.");
+    if (s.chooses.length && !chosenModel(s, n)) return this.wait(id, "escalation", `The agent did not pick one of the model choices (${s.chooses.map((c) => c.id).join(", ")}). Approve to continue with the current model, or send it instructions.`);
+    if (s.approval) return this.wait(id, "approval", `${s.name} is ready for your approval.`);
+    this.complete(id);
+  }
 
   /** The waiting (or targeted) step for an operator decision. */
-  const target = (id?: string) => (id ? (node(id) ? id : undefined) : topoOrder(wf).find((sid) => node(sid)?.status === "waiting"));
+  target(id?: string) {
+    return id ? (this.node(id) ? id : undefined) : topoOrder(this.wf).find((sid) => this.node(sid)?.status === "waiting");
+  }
 
   /** The ship step currently tracking a PR. */
-  const shipNode = () => wf.steps.find((s) => s.type === "ship" && node(s.id)?.status === "running" && node(s.id)?.phase && node(s.id)!.phase !== "pushing")?.id;
+  shipNode() {
+    return this.wf.steps.find((s) => s.type === "ship" && this.node(s.id)?.status === "running" && this.node(s.id)?.phase && this.node(s.id)!.phase !== "pushing")?.id;
+  }
 
-  const selectAgentRetry = (n: NodeState) => {
+  selectAgentRetry(n: NodeState) {
     const retries = Object.values(n.agentRetries ?? {});
-    const parked = retries.find((r) => !isPromptDeliveryRetry(r)) ?? retries.find((r) => r.uncertain || r.count > policy.maxInfraRetries);
+    const parked = retries.find((r) => !isPromptDeliveryRetry(r)) ?? retries.find((r) => r.uncertain || r.count > this.policy.maxInfraRetries);
     n.retry = parked ?? retries.sort((a, b) => (a.at ?? "~").localeCompare(b.at ?? "~"))[0] ?? null;
     if (parked && n.status === "running") {
       n.status = "waiting";
@@ -411,7 +436,12 @@ export function transition(item: WorkItem, event: MachineEvent, policy: MachineP
       if (!parked) { n.status = "running"; n.waiting = null; }
       else if (parked.effect.type === "agent") n.waiting = { ...n.waiting, agent: parked.effect.agent };
     }
-  };
+  }
+}
+
+export function transition(item: WorkItem, event: MachineEvent, policy: MachinePolicy = DEFAULT_POLICY, now: Date = new Date()): Transition {
+  const ctx = new TransitionContext(item, policy, now);
+  if ((item.status === "done" || item.status === "failed") && !CLOSED_EVENTS[item.status].includes(event.type)) return ctx.result();
 
   // ---- events ----
 
@@ -420,8 +450,8 @@ export function transition(item: WorkItem, event: MachineEvent, policy: MachineP
       break; // scheduling below starts the entry steps
 
     case "turn_started": {
-      const n = node(event.step);
-      if (n) clearLimit(n, event.agent);
+      const n = ctx.node(event.step);
+      if (n) ctx.clearLimit(n, event.agent);
       if (!n || n.status !== "waiting" || !n.waiting) break;
       if (["question", "no_report", "stalled"].includes(n.waiting.kind)) {
         n.status = "running";
@@ -432,225 +462,225 @@ export function transition(item: WorkItem, event: MachineEvent, policy: MachineP
     }
 
     case "turn_ended": {
-      const s = agentWork(step(event.step));
-      const n = node(event.step);
+      const s = agentWork(ctx.step(event.step));
+      const n = ctx.node(event.step);
       if (!s || !n || (n.status !== "running" && !(event.report && n.status === "waiting" && n.waiting?.kind === "cos_error" && isPromptDeliveryRetry(n.retry))) || event.round !== n.round) break;
-      clearLimit(n, event.agent);
+      ctx.clearLimit(n, event.agent);
       if (n.reports[event.agent]) break; // this agent already reported
       const report = event.report;
       if (report?.outcome === "needs_input") {
-        wait(event.step, "question", report.question || report.summary, event.agent);
+        ctx.wait(event.step, "question", report.question || report.summary, event.agent);
         break;
       }
       if (report) {
         n.reports[event.agent] = report;
-        note("reported", event.step, report.summary, { agent: event.agent });
+        ctx.note("reported", event.step, report.summary, { agent: event.agent });
         if (n.agentRetries && Object.keys(n.agentRetries).length) {
           n.agentRetries = { ...n.agentRetries };
           delete n.agentRetries[event.agent];
-          selectAgentRetry(n);
+          ctx.selectAgentRetry(n);
         } else if (n.retry?.effect.type === "agent" && n.retry.effect.agent === event.agent) n.retry = null;
-        if (n.reports.every(Boolean)) agentStepFinished(event.step);
+        if (n.reports.every(Boolean)) ctx.agentStepFinished(event.step);
         break;
       }
       if (event.question) {
-        wait(event.step, "question", event.question, event.agent);
+        ctx.wait(event.step, "question", event.question, event.agent);
         break;
       }
       const nudged = n.nudges[event.agent] ?? 0;
-      if (nudged < policy.maxNudges) {
+      if (nudged < ctx.policy.maxNudges) {
         n.nudges[event.agent] = nudged + 1;
-        effects.push({ type: "agent", step: event.step, agent: event.agent, kind: "nudge" });
+        ctx.effects.push({ type: "agent", step: event.step, agent: event.agent, kind: "nudge" });
       } else {
-        wait(event.step, "no_report", `The agent stopped ${policy.maxNudges + 1} times without reporting ${s.name}. Approve to treat it as done, or send it instructions.`, event.agent);
+        ctx.wait(event.step, "no_report", `The agent stopped ${ctx.policy.maxNudges + 1} times without reporting ${s.name}. Approve to treat it as done, or send it instructions.`, event.agent);
       }
       break;
     }
 
     case "interaction_pending": {
-      const n = node(event.step);
+      const n = ctx.node(event.step);
       if (!n || (n.status !== "running" && !(n.status === "waiting" && n.waiting?.kind === "question"))) break;
       const reason = event.reason ?? "The agent is waiting for a human decision.";
       if (n.waiting?.kind === "question" && n.waiting.reason === reason.slice(0, 600)) break;
-      wait(event.step, "question", reason, event.agent);
+      ctx.wait(event.step, "question", reason, event.agent);
       if (n.waiting) n.waiting.interaction = true;
       break;
     }
 
     case "thread_failed": {
       if (event.step === null) {
-        const writer = wf.steps.find((s) => agentWork(s)?.writes && (node(s.id)?.status === "running" || node(s.id)?.status === "waiting"));
-        if (writer) note("stopped", writer.id, `The builder thread failed: ${event.error}`);
-        patch.status = "failed";
-        patch.lastError = event.error;
-        patch.finishedAt = iso;
-        effects.push({ type: "notify", title: `Agent failed: ${label(item)}`, body: event.error.slice(0, 500) });
-        return { nodes, patch, effects, journal };
+        const writer = ctx.wf.steps.find((s) => agentWork(s)?.writes && (ctx.node(s.id)?.status === "running" || ctx.node(s.id)?.status === "waiting"));
+        if (writer) ctx.note("stopped", writer.id, `The builder thread failed: ${event.error}`);
+        ctx.patch.status = "failed";
+        ctx.patch.lastError = event.error;
+        ctx.patch.finishedAt = ctx.iso;
+        ctx.effects.push({ type: "notify", title: `Agent failed: ${label(ctx.item)}`, body: event.error.slice(0, 500) });
+        return ctx.result();
       }
-      const n = node(event.step);
+      const n = ctx.node(event.step);
       if (!n || n.status === "done" || n.status === "pending") break;
-      clearLimit(n, event.agent);
+      ctx.clearLimit(n, event.agent);
       n.retry = { cause: "thread_failure", effect: { type: "agent", step: event.step, agent: event.agent, kind: "start", fresh: true }, at: null, count: 0 };
       n.agentRetries = { ...n.agentRetries, [event.agent]: n.retry };
-      wait(event.step, "cos_error", `The agent's thread failed (${event.error}). Retry starts a new one.`, event.agent);
+      ctx.wait(event.step, "cos_error", `The agent's thread failed (${event.error}). Retry starts a new one.`, event.agent);
       break;
     }
 
     case "usage_limited": {
-      const s = agentWork(step(event.step));
-      const n = node(event.step);
+      const s = agentWork(ctx.step(event.step));
+      const n = ctx.node(event.step);
       if (!s || !n) break;
-      if (item.status === "failed") {
+      if (ctx.item.status === "failed") {
         // The builder's failure was recorded first; a usage limit is not fatal.
         // Marked failed by hand: agent steps keep their state then, so the status alone does not tell it apart.
-        if (!isWriter(s) || (n.status !== "running" && n.status !== "waiting") || item.lastError === PR_CLOSED_ERROR || item.lastError === MARKED_FAILED) break;
-        patch.status = undefined;
-        patch.lastError = null;
-        patch.finishedAt = null;
+        if (!isWriter(s) || (n.status !== "running" && n.status !== "waiting") || ctx.item.lastError === PR_CLOSED_ERROR || ctx.item.lastError === MARKED_FAILED) break;
+        ctx.patch.status = undefined;
+        ctx.patch.lastError = null;
+        ctx.patch.finishedAt = null;
       }
       // A step thread parked as dead a moment ago: it only waits out a limit.
       if (n.status === "waiting" && n.waiting?.kind === "cos_error" && n.agentRetries?.[event.agent]?.cause === "thread_failure") {
         n.agentRetries = { ...n.agentRetries };
         delete n.agentRetries[event.agent];
-        selectAgentRetry(n);
+        ctx.selectAgentRetry(n);
       }
       if (n.status !== "running" || n.reports[event.agent]) break;
       const first = !n.limits?.[event.agent];
       n.limits = { ...n.limits, [event.agent]: { until: event.until, threadId: event.threadId } };
       if (first) {
         n.limitCount = (n.limitCount ?? 0) + 1;
-        effects.push({ type: "notify", title: `Usage limit reached: ${label(item)}`, body: `${s.name} waits for the provider's usage limit to reset at ${resetTime(event.until)}, then continues on its own.` });
+        ctx.effects.push({ type: "notify", title: `Usage limit reached: ${label(ctx.item)}`, body: `${s.name} waits for the provider's usage limit to reset at ${resetTime(event.until)}, then continues on its own.` });
       }
       break;
     }
 
     case "resolve_result": {
-      const n = node(event.step);
+      const n = ctx.node(event.step);
       if (!n || n.status !== "running" || !isResolving(n.phase)) break;
       n.retry = null;
       if (!event.ok) {
         n.phase = null;
-        wait(event.step, "escalation", `The agent reported the task is already resolved, but Chief of Staff could not confirm it: ${event.detail} Approve to continue the workflow, or send the agent instructions.`);
+        ctx.wait(event.step, "escalation", `The agent reported the task is already resolved, but Chief of Staff could not confirm it: ${event.detail} Approve to continue the workflow, or send the agent instructions.`);
         break;
       }
       if (n.phase === "resolving") {
         // Evidence holds; the step's gate decides. Approve closes the issue and the task, Revise sends the agent back.
-        wait(event.step, "approval", `Already resolved by ${event.detail} Approve to ${item.issueNumber ? "close the issue and end the task" : "end the task"}, or send the agent back.`);
+        ctx.wait(event.step, "approval", `Already resolved by ${event.detail} Approve to ${ctx.item.issueNumber ? "close the issue and end the task" : "end the task"}, or send the agent back.`);
         break;
       }
       // Already done: every step that ran is over; the ones that never ran stay pending (as Mark done leaves them).
-      for (const id of topoOrder(wf)) {
-        const x = node(id);
-        if (x?.status === "running" || x?.status === "waiting") complete(id, `${ALREADY_RESOLVED} by ${event.detail}`);
+      for (const id of topoOrder(ctx.wf)) {
+        const x = ctx.node(id);
+        if (x?.status === "running" || x?.status === "waiting") ctx.complete(id, `${ALREADY_RESOLVED} by ${event.detail}`);
       }
-      Object.assign(patch, { status: "done", lastError: ALREADY_RESOLVED, finishedAt: iso, jobStartedAt: null, queuedEvent: null });
-      effects.push({ type: "notify", title: `${ALREADY_RESOLVED}: ${label(item)}`, body: `By ${event.detail}`.slice(0, 500) });
-      return { nodes, patch, effects, journal };
+      Object.assign(ctx.patch, { status: "done", lastError: ALREADY_RESOLVED, finishedAt: ctx.iso, jobStartedAt: null, queuedEvent: null });
+      ctx.effects.push({ type: "notify", title: `${ALREADY_RESOLVED}: ${label(ctx.item)}`, body: `By ${event.detail}`.slice(0, 500) });
+      return ctx.result();
     }
 
     case "check_result": {
-      const n = node(event.step);
-      if (!n || n.status !== "running" || step(event.step)?.type !== "check") break;
-      patch.jobStartedAt = null;
+      const n = ctx.node(event.step);
+      if (!n || n.status !== "running" || ctx.step(event.step)?.type !== "check") break;
+      ctx.patch.jobStartedAt = null;
       n.output = event.output.slice(-12_000);
-      if (event.ok) complete(event.step);
-      else fail(event.step, event.output);
+      if (event.ok) ctx.complete(event.step);
+      else ctx.fail(event.step, event.output);
       break;
     }
 
     case "pushed": {
-      if (node(event.step)?.status !== "running") break;
-      patch.jobStartedAt = null;
-      complete(event.step, "Branch pushed");
+      if (ctx.node(event.step)?.status !== "running") break;
+      ctx.patch.jobStartedAt = null;
+      ctx.complete(event.step, "Branch pushed");
       break;
     }
 
     case "pr_opened": {
-      const n = node(event.step);
-      patch.prNumber = event.prNumber;
-      patch.prUrl = event.prUrl;
+      const n = ctx.node(event.step);
+      ctx.patch.prNumber = event.prNumber;
+      ctx.patch.prUrl = event.prUrl;
       if (!n || n.status !== "running") break;
-      patch.jobStartedAt = null;
+      ctx.patch.jobStartedAt = null;
       n.retry = null;
-      const s = step(event.step);
-      if (s?.type === "ship" && s.action === "pr" && !s.watchCi) complete(event.step, `Opened pull request #${event.prNumber}`);
+      const s = ctx.step(event.step);
+      if (s?.type === "ship" && s.action === "pr" && !s.watchCi) ctx.complete(event.step, `Opened pull request #${event.prNumber}`);
       else n.phase = "ci";
       break;
     }
 
     case "ship_refused": {
-      if (node(event.step)?.status !== "running") break;
-      patch.jobStartedAt = null;
-      wait(event.step, "escalation", event.reason);
+      if (ctx.node(event.step)?.status !== "running") break;
+      ctx.patch.jobStartedAt = null;
+      ctx.wait(event.step, "escalation", event.reason);
       break;
     }
 
     case "ci_passing": {
-      const id = shipNode();
-      const s = id ? step(id) : undefined;
-      const n = id ? node(id) : undefined;
+      const id = ctx.shipNode();
+      const s = id ? ctx.step(id) : undefined;
+      const n = id ? ctx.node(id) : undefined;
       if (!id || !s || s.type !== "ship" || !n || (n.phase !== "ci" && n.phase !== "ready")) break;
       if (s.action === "merge") {
         n.phase = "merging";
-        patch.jobStartedAt = iso;
-        effects.push({ type: "merge", step: id });
+        ctx.patch.jobStartedAt = ctx.iso;
+        ctx.effects.push({ type: "merge", step: id });
       } else if (s.action === "pr" && s.watchCi) {
-        patch.jobStartedAt = null;
-        complete(id, `CI green on pull request #${item.prNumber ?? "?"}`);
+        ctx.patch.jobStartedAt = null;
+        ctx.complete(id, `CI green on pull request #${ctx.item.prNumber ?? "?"}`);
       } else if (n.phase === "ci") {
         n.phase = "ready";
-        effects.push({ type: "notify", title: `PR ready to merge: ${label(item)}`, body: item.prUrl ?? "" });
+        ctx.effects.push({ type: "notify", title: `PR ready to merge: ${label(ctx.item)}`, body: ctx.item.prUrl ?? "" });
       }
       break;
     }
 
     case "ci_failing": {
-      const id = shipNode();
-      const n = id ? node(id) : undefined;
+      const id = ctx.shipNode();
+      const n = id ? ctx.node(id) : undefined;
       if (!id || !n || (n.phase !== "ci" && n.phase !== "ready")) break;
-      fail(id, event.log);
+      ctx.fail(id, event.log);
       break;
     }
 
     case "merge_waiting": {
-      const id = wf.steps.find((s) => node(s.id)?.phase === "merging")?.id;
+      const id = ctx.wf.steps.find((s) => ctx.node(s.id)?.phase === "merging")?.id;
       if (!id) break;
-      node(id)!.phase = "ready";
-      patch.jobStartedAt = null;
-      patch.lastError = event.reason.slice(0, 500);
+      ctx.node(id)!.phase = "ready";
+      ctx.patch.jobStartedAt = null;
+      ctx.patch.lastError = event.reason.slice(0, 500);
       break;
     }
 
     case "pr_merged": {
       // Confirm delivery and its prerequisites, then schedule successors normally.
-      const ship = topoOrder(wf).find((id) => step(id)?.type === "ship" && node(id)?.status !== "done");
+      const ship = topoOrder(ctx.wf).find((id) => ctx.step(id)?.type === "ship" && ctx.node(id)?.status !== "done");
       if (!ship) break;
-      patch.jobStartedAt = null;
-      for (const s of wf.steps) {
-        if (node(s.id)?.status !== "done" && (s.id === ship || descendants(wf, s.id).has(ship))) complete(s.id, s.id === ship ? "Pull request merged" : "Completed by the merge");
+      ctx.patch.jobStartedAt = null;
+      for (const s of ctx.wf.steps) {
+        if (ctx.node(s.id)?.status !== "done" && (s.id === ship || descendants(ctx.wf, s.id).has(ship))) ctx.complete(s.id, s.id === ship ? "Pull request merged" : "Completed by the merge");
       }
       break;
     }
 
     case "pr_closed": {
-      const ship = shipNode() ?? topoOrder(wf).find((id) => step(id)?.type === "ship" && node(id)?.status !== "done");
-      if (ship) note("stopped", ship, `Pull request${item.prNumber ? ` #${item.prNumber}` : ""} was closed without merging`);
-      patch.lastError = PR_CLOSED_ERROR;
-      patch.jobStartedAt = null;
-      patch.status = "failed";
-      patch.finishedAt = iso;
-      return { nodes, patch, effects, journal };
+      const ship = ctx.shipNode() ?? topoOrder(ctx.wf).find((id) => ctx.step(id)?.type === "ship" && ctx.node(id)?.status !== "done");
+      if (ship) ctx.note("stopped", ship, `Pull request${ctx.item.prNumber ? ` #${ctx.item.prNumber}` : ""} was closed without merging`);
+      ctx.patch.lastError = PR_CLOSED_ERROR;
+      ctx.patch.jobStartedAt = null;
+      ctx.patch.status = "failed";
+      ctx.patch.finishedAt = ctx.iso;
+      return ctx.result();
     }
 
     case "delivery_ack": {
-      const n = node(event.step);
+      const n = ctx.node(event.step);
       if (!n || n.round !== event.round) break;
       if (n.status === "waiting" && n.waiting?.kind === "cos_error" && !isPromptDeliveryRetry(n.retry)) break;
       if (n.agentRetries && Object.keys(n.agentRetries).length) {
         n.agentRetries = { ...n.agentRetries };
         if (!isPromptDeliveryRetry(n.agentRetries[event.agent])) break;
         delete n.agentRetries[event.agent];
-        selectAgentRetry(n);
+        ctx.selectAgentRetry(n);
         break;
       }
       const retry = n.retry?.effect;
@@ -664,7 +694,7 @@ export function transition(item: WorkItem, event: MachineEvent, policy: MachineP
     }
 
     case "effect_error": {
-      const n = node(event.step);
+      const n = ctx.node(event.step);
       if (!n || n.status === "done" || n.status === "pending") break;
       // Carry legacy node-level retries into the per-agent map before adding
       // a sibling's error, so its failed-thread wait cannot be overwritten.
@@ -675,86 +705,86 @@ export function transition(item: WorkItem, event: MachineEvent, policy: MachineP
       if (event.effect.type === "agent" && previous && !isPromptDeliveryRetry(previous)) break;
       const count = (previous?.count ?? 0) + 1;
       const deferrals = previous?.deferrals ?? 0;
-      if (usesJobSlot(event.effect)) patch.jobStartedAt = null;
-      patch.lastError = event.message.slice(0, 1000);
+      if (usesJobSlot(event.effect)) ctx.patch.jobStartedAt = null;
+      ctx.patch.lastError = event.message.slice(0, 1000);
       if (event.uncertain) {
         if (event.effect.type === "agent" && n.deliveries?.[event.effect.agent]) {
           n.deliveries = { ...n.deliveries, [event.effect.agent]: { ...n.deliveries[event.effect.agent], state: "uncertain" } };
         }
         n.retry = { effect: event.effect, at: null, count, uncertain: true };
-        wait(event.step, "cos_error", `Prompt delivery is uncertain; automatic resend is disabled. A matching agent report can recover it. ${event.message}`, event.effect.type === "agent" ? event.effect.agent : undefined);
+        ctx.wait(event.step, "cos_error", `Prompt delivery is uncertain; automatic resend is disabled. A matching agent report can recover it. ${event.message}`, event.effect.type === "agent" ? event.effect.agent : undefined);
       } else if (event.retryAt && deferrals < MAX_RATE_LIMIT_DEFERRALS) {
         // Waiting out a rate limit is not a failure: run again at the reset.
         n.retry = { effect: event.effect, at: event.retryAt, count: previous?.count ?? 0, uncertain: false, deferrals: deferrals + 1 };
-      } else if (count <= policy.maxInfraRetries) {
-        n.retry = { effect: event.effect, at: new Date(now.getTime() + infraBackoffMs(count)).toISOString(), count, uncertain: false, ...(deferrals ? { deferrals } : {}) };
+      } else if (count <= ctx.policy.maxInfraRetries) {
+        n.retry = { effect: event.effect, at: new Date(ctx.now.getTime() + infraBackoffMs(count)).toISOString(), count, uncertain: false, ...(deferrals ? { deferrals } : {}) };
       } else {
         n.retry = { effect: event.effect, at: null, count, uncertain: false, ...(deferrals ? { deferrals } : {}) };
-        wait(event.step, "cos_error", `Chief of Staff could not ${EFFECT_LABEL[event.effect.type]} after ${policy.maxInfraRetries} retries (the agent is not asking anything): ${event.message}`);
+        ctx.wait(event.step, "cos_error", `Chief of Staff could not ${EFFECT_LABEL[event.effect.type]} after ${ctx.policy.maxInfraRetries} retries (the agent is not asking anything): ${event.message}`);
       }
       if (event.effect.type === "agent" && n.retry) {
         n.retry.cause = "prompt_delivery";
         n.agentRetries = { ...agentRetries, [event.effect.agent]: n.retry };
-        selectAgentRetry(n);
+        ctx.selectAgentRetry(n);
       }
       break;
     }
 
     case "retry_due": {
-      const n = node(event.step);
+      const n = ctx.node(event.step);
       if (!n || n.status === "pending" || n.status === "done" || (n.status === "waiting" && n.waiting?.kind !== "cos_error")) break;
       if (n?.agentRetries && Object.keys(n.agentRetries).length) {
         n.agentRetries = { ...n.agentRetries };
         for (const [agent, retry] of Object.entries(n.agentRetries)) {
-          if (!retry.at || Date.parse(retry.at) > now.getTime() || retry.uncertain) continue;
+          if (!retry.at || Date.parse(retry.at) > ctx.now.getTime() || retry.uncertain) continue;
           n.agentRetries[Number(agent)] = { ...retry, at: null };
-          effects.push(retry.effect);
+          ctx.effects.push(retry.effect);
         }
-        selectAgentRetry(n);
+        ctx.selectAgentRetry(n);
         break;
       }
       if (!n?.retry?.at || n.status === "waiting") break;
       const effect = n.retry.effect;
       n.retry = { ...n.retry, at: null };
-      if (usesJobSlot(effect)) patch.jobStartedAt = iso;
-      effects.push(effect);
+      if (usesJobSlot(effect)) ctx.patch.jobStartedAt = ctx.iso;
+      ctx.effects.push(effect);
       break;
     }
 
     case "resume_job": {
-      for (const s of wf.steps) {
-        const n = node(s.id);
+      for (const s of ctx.wf.steps) {
+        const n = ctx.node(s.id);
         if (n?.status !== "running" || n.retry?.at) continue;
-        if (s.type === "check") effects.push({ type: "check", step: s.id });
-        else if (s.type === "ship" && n.phase === "pushing") effects.push({ type: "ship", step: s.id });
-        else if (s.type === "ship" && n.phase === "merging") effects.push({ type: "merge", step: s.id });
+        if (s.type === "check") ctx.effects.push({ type: "check", step: s.id });
+        else if (s.type === "ship" && n.phase === "pushing") ctx.effects.push({ type: "ship", step: s.id });
+        else if (s.type === "ship" && n.phase === "merging") ctx.effects.push({ type: "merge", step: s.id });
         else continue;
-        patch.jobStartedAt = iso;
+        ctx.patch.jobStartedAt = ctx.iso;
       }
       break;
     }
 
     case "resume_resolve": {
       // Verification runs inside the dispatch that asked for it (no job slot, no jobStartedAt): only a restart leaves one behind.
-      for (const s of wf.steps) {
-        const n = node(s.id);
-        if (n?.status === "running" && isResolving(n.phase) && !n.retry?.at) effects.push({ type: "resolve", step: s.id });
+      for (const s of ctx.wf.steps) {
+        const n = ctx.node(s.id);
+        if (n?.status === "running" && isResolving(n.phase) && !n.retry?.at) ctx.effects.push({ type: "resolve", step: s.id });
       }
       break;
     }
 
     case "stalled": {
-      const n = node(event.step);
+      const n = ctx.node(event.step);
       // A step whose agents all reported waits on Chief of Staff's verification, not on an agent.
-      if (n?.status !== "running" || !agentWork(step(event.step)) || isResolving(n.phase)) break;
-      wait(event.step, "stalled", event.reason ?? "No activity past the stall threshold.", event.agent);
+      if (n?.status !== "running" || !agentWork(ctx.step(event.step)) || isResolving(n.phase)) break;
+      ctx.wait(event.step, "stalled", event.reason ?? "No activity past the stall threshold.", event.agent);
       break;
     }
 
     case "approve": {
-      const id = target(event.step);
-      const n = id ? node(id) : undefined;
-      const s = id ? step(id) : undefined;
+      const id = ctx.target(event.step);
+      const n = id ? ctx.node(id) : undefined;
+      const s = id ? ctx.step(id) : undefined;
       if (!id || !n || !s || n.status !== "waiting" || !n.waiting) break;
       // An open question is answered, not approved; Chief of Staff's own failure is retried.
       if (n.waiting.kind === "question" || n.waiting.kind === "cos_error") break;
@@ -763,50 +793,50 @@ export function transition(item: WorkItem, event: MachineEvent, policy: MachineP
         n.status = "running";
         n.waiting = null;
         n.phase = "closing";
-        effects.push({ type: "resolve", step: id });
+        ctx.effects.push({ type: "resolve", step: id });
         break;
       }
-      if (s.type === "ship" && s.action === "merge" && item.prNumber) {
+      if (s.type === "ship" && s.action === "merge" && ctx.item.prNumber) {
         // Merging is not over while the PR is open: keep watching it.
         n.status = "running";
         n.waiting = null;
         n.phase = "ready";
         break;
       }
-      complete(id, n.waiting.kind === "approval" ? "Approved" : "Approved to continue");
+      ctx.complete(id, n.waiting.kind === "approval" ? "Approved" : "Approved to continue");
       break;
     }
 
     case "revise": {
-      const id = target(event.step);
-      const n = id ? node(id) : undefined;
-      const s = id ? step(id) : undefined;
+      const id = ctx.target(event.step);
+      const n = id ? ctx.node(id) : undefined;
+      const s = id ? ctx.step(id) : undefined;
       const feedback = event.feedback.trim();
       if (!id || !n || !s || n.status !== "waiting" || !n.waiting || !feedback) break;
       if (n.waiting.kind === "question" || n.waiting.kind === "cos_error") break;
       const message = `Feedback from the operator:\n\n${feedback}`;
       const to = n.waiting.kind === "escalation" ? (s.onFail ?? id) : id;
-      note("revised", id, feedback, { from: id, to });
+      ctx.note("revised", id, feedback, { from: id, to });
       if (n.waiting.kind === "escalation") n.attempts = 0;
-      resetFrom(to, message, id);
+      ctx.resetFrom(to, message, id);
       break;
     }
 
     case "retry": {
-      if (item.status === "failed") {
+      if (ctx.item.status === "failed") {
         // The builder died: restart the writing step that was running with a fresh thread.
-        patch.status = undefined;
-        patch.lastError = null;
-        patch.finishedAt = null;
-        const writer = wf.steps.find((s) => isWriter(s) && node(s.id)?.status !== "done" && node(s.id)?.status !== "pending");
+        ctx.patch.status = undefined;
+        ctx.patch.lastError = null;
+        ctx.patch.finishedAt = null;
+        const writer = ctx.wf.steps.find((s) => isWriter(s) && ctx.node(s.id)?.status !== "done" && ctx.node(s.id)?.status !== "pending");
         if (writer) {
-          start(writer.id);
-          for (const e of effects) if (e.type === "agent" && e.step === writer.id) e.fresh = true;
+          ctx.start(writer.id);
+          for (const e of ctx.effects) if (e.type === "agent" && e.step === writer.id) e.fresh = true;
         }
         break;
       }
-      const id = target(event.step);
-      const n = id ? node(id) : undefined;
+      const id = ctx.target(event.step);
+      const n = id ? ctx.node(id) : undefined;
       if (!id || !n) break;
       if (n.retry) {
         const effect = n.retry.effect;
@@ -819,75 +849,75 @@ export function transition(item: WorkItem, event: MachineEvent, policy: MachineP
           n.status = "running";
           n.waiting = null;
         }
-        if (effect.type === "agent" && n.agentRetries) selectAgentRetry(n);
-        if (usesJobSlot(effect)) patch.jobStartedAt = iso;
-        effects.push(effect);
+        if (effect.type === "agent" && n.agentRetries) ctx.selectAgentRetry(n);
+        if (usesJobSlot(effect)) ctx.patch.jobStartedAt = ctx.iso;
+        ctx.effects.push(effect);
       } else if (n.status !== "pending") {
-        note("rerun", id, null, { to: id });
-        resetFrom(id, n.feedback, null);
+        ctx.note("rerun", id, null, { to: id });
+        ctx.resetFrom(id, n.feedback, null);
       }
       break;
     }
 
     case "revive": {
-      if (item.status !== "failed") break;
-      patch.status = undefined;
-      patch.lastError = null;
-      patch.finishedAt = null;
+      if (ctx.item.status !== "failed") break;
+      ctx.patch.status = undefined;
+      ctx.patch.lastError = null;
+      ctx.patch.finishedAt = null;
       break;
     }
 
     case "rerun": {
-      if (!node(event.step)) break;
-      note("rerun", event.step, event.feedback?.trim() || null, { to: event.step });
-      resetFrom(event.step, event.feedback?.trim() ? `Feedback from the operator:\n\n${event.feedback.trim()}` : null, null);
-      if (item.status === "failed" || item.status === "done") {
-        patch.status = undefined;
-        patch.lastError = null;
-        patch.finishedAt = null;
+      if (!ctx.node(event.step)) break;
+      ctx.note("rerun", event.step, event.feedback?.trim() || null, { to: event.step });
+      ctx.resetFrom(event.step, event.feedback?.trim() ? `Feedback from the operator:\n\n${event.feedback.trim()}` : null, null);
+      if (ctx.item.status === "failed" || ctx.item.status === "done") {
+        ctx.patch.status = undefined;
+        ctx.patch.lastError = null;
+        ctx.patch.finishedAt = null;
       }
       break;
     }
 
     case "close": {
-      if (item.status === event.outcome) return { nodes, patch, effects, journal };
-      for (const s of topoOrder(wf).map(step)) {
-        const n = s && node(s.id);
+      if (ctx.item.status === event.outcome) return ctx.result();
+      for (const s of topoOrder(ctx.wf).map((id) => ctx.step(id))) {
+        const n = s && ctx.node(s.id);
         if (!s || !n || (n.status !== "running" && n.status !== "waiting")) continue;
         if (event.outcome === "done") {
-          complete(s.id, MARKED_DONE);
+          ctx.complete(s.id, MARKED_DONE);
           continue;
         }
-        note("stopped", s.id, MARKED_FAILED);
+        ctx.note("stopped", s.id, MARKED_FAILED);
         // A job in flight goes back to pending, so a retry or rerun runs it again; its late result is dropped.
         // Agent steps keep their state: retry restarts the writer that was working.
         const job = n.status === "running" && (s.type === "check" || (s.type === "ship" && (n.phase === "pushing" || n.phase === "merging")));
         if (job) Object.assign(n, { ...freshNode(), round: n.round, attempts: n.attempts, output: n.output });
       }
       // No notification: the operator did it.
-      Object.assign(patch, { status: event.outcome, lastError: event.outcome === "done" ? MARKED_DONE : MARKED_FAILED, finishedAt: iso, jobStartedAt: null, queuedEvent: null });
-      return { nodes, patch, effects, journal };
+      Object.assign(ctx.patch, { status: event.outcome, lastError: event.outcome === "done" ? MARKED_DONE : MARKED_FAILED, finishedAt: ctx.iso, jobStartedAt: null, queuedEvent: null });
+      return ctx.result();
     }
   }
 
   // ---- schedule: start every pending step whose inputs are all done ----
-  const status = "status" in patch ? patch.status : item.status;
+  const status = "status" in ctx.patch ? ctx.patch.status : ctx.item.status;
   const failed = status === "failed";
   if (!failed) {
-    for (const id of topoOrder(wf)) {
-      const n = node(id);
+    for (const id of topoOrder(ctx.wf)) {
+      const n = ctx.node(id);
       if (n?.status !== "pending") continue;
-      if (predecessors(wf, id).every((p) => node(p)?.status === "done")) start(id);
+      if (predecessors(ctx.wf, id).every((p) => ctx.node(p)?.status === "done")) ctx.start(id);
     }
   }
 
   // ---- finished? ----
-  const finals = finalSteps(wf);
-  if (status !== "done" && finals.every((id) => node(id)?.status === "done")) {
-    patch.finishedAt = iso;
-    patch.jobStartedAt = null;
-    const shipped = wf.steps.some((s) => s.type === "ship");
-    effects.push(shipped ? { type: "notify", title: `Shipped: ${label(item)}`, body: (patch.prUrl ?? item.prUrl) ? `Done: ${patch.prUrl ?? item.prUrl}` : "Workflow finished." } : { type: "notify", title: `Finished: ${label(item)}`, body: "Every step of the workflow is done." });
+  const finals = finalSteps(ctx.wf);
+  if (status !== "done" && finals.every((id) => ctx.node(id)?.status === "done")) {
+    ctx.patch.finishedAt = ctx.iso;
+    ctx.patch.jobStartedAt = null;
+    const shipped = ctx.wf.steps.some((s) => s.type === "ship");
+    ctx.effects.push(shipped ? { type: "notify", title: `Shipped: ${label(ctx.item)}`, body: (ctx.patch.prUrl ?? ctx.item.prUrl) ? `Done: ${ctx.patch.prUrl ?? ctx.item.prUrl}` : "Workflow finished." } : { type: "notify", title: `Finished: ${label(ctx.item)}`, body: "Every step of the workflow is done." });
   }
 
   // ---- recovered? ----
@@ -897,12 +927,12 @@ export function transition(item: WorkItem, event: MachineEvent, policy: MachineP
   // retried, or it was resolved before this rule existed) the error is
   // history and must not stay on the card next to "agent working".
   const finishing = status === "done";
-  const mergeWait = wf.steps.some((s) => s.type === "ship" && (node(s.id)?.phase === "ready" || node(s.id)?.phase === "merging"));
-  if (!failed && !finishing && !mergeWait && item.lastError && !item.lastError.startsWith(ENGINE_ERROR_PREFIX) && !("lastError" in patch) && !Object.values(nodes).some(holdsRetry)) {
-    patch.lastError = null;
+  const mergeWait = ctx.wf.steps.some((s) => s.type === "ship" && (ctx.node(s.id)?.phase === "ready" || ctx.node(s.id)?.phase === "merging"));
+  if (!failed && !finishing && !mergeWait && ctx.item.lastError && !ctx.item.lastError.startsWith(ENGINE_ERROR_PREFIX) && !("lastError" in ctx.patch) && !Object.values(ctx.nodes).some(holdsRetry)) {
+    ctx.patch.lastError = null;
   }
 
-  return { nodes, patch, effects, journal };
+  return ctx.result();
 }
 
 /** Why a queued task waits while its repo and the global limit leave no free slot. */
