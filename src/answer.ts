@@ -223,7 +223,7 @@ export async function getQuestion(cos: Cos, itemId: string): Promise<QuestionVie
     decidable: ["approval", "escalation", "no_report", "stalled"].includes(kind ?? ""),
     open,
     lastMessage: markdownTail(lastMessage, CONTEXT_MAX),
-    checkOutput: checkOutput ? clipEnd(checkOutput, DETAIL_MAX) : checkOutput,
+    checkOutput: checkOutput && clipEnd(checkOutput, DETAIL_MAX),
     lastError: item.lastError,
     issueUrl: item.issueNumber ? `https://github.com/${item.repo}/issues/${item.issueNumber}` : null,
     prNumber: item.prNumber,
