@@ -4,10 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import plugin from "../server";
 import { REMOVED_SUMMARY, StateStore, isActiveStatus, type NewWorkItem } from "../src/state";
-import { DEFAULT_WORKFLOW } from "../src/workflow";
+import { DEFAULT_INSTRUCTIONS, DEFAULT_WORKFLOW } from "../src/workflow";
 import { settleJobs } from "../src/delivery";
 import { initialNodes } from "../src/machine";
 import { SETTLED_IDLE_MS } from "../src/sync";
+import { settingDescriptors } from "../src/settings";
 
 /** Make the engine throw on the next event of this type (a bug in handling it). */
 const engine = vi.hoisted(() => ({ failNext: null as string | null }));
@@ -44,11 +45,27 @@ function fakeGitHub(routes: Record<string, Route>, calls: GhCall[]) {
 
 const repos = JSON.stringify({
   repos: [
-    { owner: "acme", repo: "app", projectId: "proj_1", issueFilter: { labels: ["agent-ready"] }, maxConcurrent: 2, checkCommand: "npm test", allow: { intake: true, openPr: true, merge: true, release: false, deploy: false } },
+    { owner: "acme", repo: "app", projectId: "proj_1", issueFilter: { labels: ["agent-ready"] }, maxConcurrent: 2, allow: { intake: true, openPr: true, merge: true, release: false, deploy: false } },
   ],
 });
-/** Build → Verify (npm test via checkCommand) → Ship: the old single-turn flow. */
-const minimalWorkflow = JSON.stringify({ workflow: { plan: { enabled: false }, review: { enabled: false }, verify: { maxAttempts: 1 } } });
+/** Build → Verify (npm test) → Ship: the old single-turn flow. */
+const minimalWorkflow = flowDoc({ checkAttempts: 1 });
+
+type FlowOptions = { review?: boolean; checkAttempts?: number; ship?: { action?: "push" | "pr" | "merge"; requireApproval?: boolean; maxAttempts?: number } };
+
+/** A workflows document: Build → Verify (npm test) → Review (when asked) → Ship. */
+function flowDoc({ review = false, checkAttempts = 2, ship = {} }: FlowOptions = {}): string {
+  const steps: Record<string, unknown>[] = [
+    { id: "build", name: "Build", type: "agent", writes: true, instructions: DEFAULT_INSTRUCTIONS.build },
+    { id: "verify", name: "Verify", type: "check", command: "npm test", timeoutMinutes: 30, onFail: "build", maxAttempts: checkAttempts },
+    ...(review ? [{ id: "review", name: "Review", type: "agent", verdict: true, onFail: "build", instructions: DEFAULT_INSTRUCTIONS.review, maxRounds: 2 }] : []),
+    { id: "ship", name: "Ship", type: "ship", action: ship.action ?? "pr", draft: false, requireApproval: ship.requireApproval ?? true, onFail: "build", maxAttempts: ship.maxAttempts ?? 2 },
+  ];
+  steps.forEach((step, i) => {
+    if (steps[i + 1]) step.next = [steps[i + 1]!.id];
+  });
+  return JSON.stringify({ default: "default", workflows: [{ id: "default", name: "Build, verify, ship", steps }] });
+}
 
 
 const issue = { number: 12, title: "Fix login", body: "Login breaks", state: "open", html_url: "https://github.com/acme/app/issues/12", labels: [{ name: "agent-ready" }], milestone: null, assignees: [], updated_at: "2026-11-05T00:00:00Z", user: { login: "reporter" }, author_association: "NONE" };
@@ -716,7 +733,7 @@ describe("chief-of-staff server", () => {
   });
 
   it("reports occupied capacity separately from a merge waiting on review", async () => {
-    await host.harness.behavior.setSettings({ workflow: JSON.stringify({ workflow: { plan: { enabled: false }, review: { enabled: false }, ship: { action: "merge" } } }), maxConcurrentTotal: 1 });
+    await host.harness.behavior.setSettings({ workflow: flowDoc({ ship: { action: "merge" } }), maxConcurrentTotal: 1 });
     ghRoutes["GET /repos/acme/app/pulls/7/reviews"] = () => ({ body: [] });
     await host.harness.behavior.callRpc("cos_intake_now", {});
     await report("build");
@@ -750,7 +767,7 @@ describe("chief-of-staff server", () => {
   });
 
   it.each(["red CI", "changes requested", "merge rejected"])("does not finalize merge delivery after %s", async (failure) => {
-    await host.harness.behavior.setSettings({ workflow: JSON.stringify({ workflow: { plan: { enabled: false }, review: { enabled: false }, ship: { action: "merge" } } }) });
+    await host.harness.behavior.setSettings({ workflow: flowDoc({ ship: { action: "merge" } }) });
     if (failure === "red CI") ghRoutes["GET /repos/acme/app/commits/abc/check-runs"] = () => ({ body: { check_runs: [{ id: 1, name: "CI", status: "completed", conclusion: "failure" }] } });
     if (failure === "changes requested") ghRoutes["GET /repos/acme/app/pulls/7/reviews"] = () => ({ body: [{ state: "APPROVED", user: { login: "alice" } }, { state: "CHANGES_REQUESTED", user: { login: "bob" } }] });
     if (failure === "merge rejected") ghRoutes["PUT /repos/acme/app/pulls/7/merge"] = () => ({ status: 405, body: { message: "Branch protection" } });
@@ -773,7 +790,7 @@ describe("chief-of-staff server", () => {
       { requireApproval: false },
       { requireApproval: true },
     ])("waits for CI to register before merging (requireApproval: $requireApproval)", async ({ requireApproval }) => {
-      await host.harness.behavior.setSettings({ workflow: JSON.stringify({ workflow: { plan: { enabled: false }, review: { enabled: false }, ship: { action: "merge", requireApproval } } }) });
+      await host.harness.behavior.setSettings({ workflow: flowDoc({ ship: { action: "merge", requireApproval } }) });
       noChecks();
       await host.harness.behavior.callRpc("cos_intake_now", {});
       await report("build"); await idle();
@@ -794,7 +811,7 @@ describe("chief-of-staff server", () => {
     });
 
     it("merges as soon as checks that appear during the grace pass", async () => {
-      await host.harness.behavior.setSettings({ workflow: JSON.stringify({ workflow: { plan: { enabled: false }, review: { enabled: false }, ship: { action: "merge", requireApproval: false } } }) });
+      await host.harness.behavior.setSettings({ workflow: flowDoc({ ship: { action: "merge", requireApproval: false } }) });
       noChecks();
       await host.harness.behavior.callRpc("cos_intake_now", {});
       await report("build"); await idle();
@@ -815,7 +832,7 @@ describe("chief-of-staff server", () => {
     });
 
     it("merges an Actions-only repository once its check runs pass", async () => {
-      await host.harness.behavior.setSettings({ workflow: JSON.stringify({ workflow: { plan: { enabled: false }, review: { enabled: false }, ship: { action: "merge", requireApproval: false } } }) });
+      await host.harness.behavior.setSettings({ workflow: flowDoc({ ship: { action: "merge", requireApproval: false } }) });
       noChecks();
       // What GitHub reports for a commit with no commit statuses.
       ghRoutes["GET /repos/acme/app/commits/abc/status"] = () => ({ body: { state: "pending", total_count: 0 } });
@@ -834,7 +851,7 @@ describe("chief-of-staff server", () => {
     });
 
     it("sends a failure that appears during the grace back to build", async () => {
-      await host.harness.behavior.setSettings({ workflow: JSON.stringify({ workflow: { plan: { enabled: false }, review: { enabled: false }, ship: { action: "merge", requireApproval: false } } }) });
+      await host.harness.behavior.setSettings({ workflow: flowDoc({ ship: { action: "merge", requireApproval: false } }) });
       ghRoutes["GET /repos/acme/app/actions/runs/99/jobs"] = () => ({ body: { jobs: [] } });
       noChecks();
       await host.harness.behavior.callRpc("cos_intake_now", {});
@@ -895,7 +912,7 @@ describe("chief-of-staff server", () => {
       // A pending review is a draft the reviewer has not submitted: it does not withdraw the approval.
       { name: "an approval, then a pending review", reviews: [{ state: "APPROVED", user: { login: "alice" } }, { state: "PENDING", user: { login: "alice" } }], merged: true },
     ])("merges only on approval: $name", async ({ reviews, merged }) => {
-      await host.harness.behavior.setSettings({ workflow: JSON.stringify({ workflow: { plan: { enabled: false }, review: { enabled: false }, ship: { action: "merge" } } }) });
+      await host.harness.behavior.setSettings({ workflow: flowDoc({ ship: { action: "merge" } }) });
       ghRoutes["GET /repos/acme/app/pulls/7/reviews"] = () => ({ body: reviews.map((r) => ({ ...r, submitted_at: "" })) });
       await host.harness.behavior.callRpc("cos_intake_now", {});
       await report("build"); await idle(); await sweep();
@@ -905,7 +922,7 @@ describe("chief-of-staff server", () => {
     });
 
     it("records a PR merged outside Chief of Staff when it comes to merge it", async () => {
-      await host.harness.behavior.setSettings({ workflow: JSON.stringify({ workflow: { plan: { enabled: false }, review: { enabled: false }, ship: { action: "merge" } } }) });
+      await host.harness.behavior.setSettings({ workflow: flowDoc({ ship: { action: "merge" } }) });
       await host.harness.behavior.callRpc("cos_intake_now", {});
       await report("build"); await idle();
       const store = new StateStore(host.bb.storage.database());
@@ -943,7 +960,7 @@ describe("chief-of-staff server", () => {
   });
 
   it("leaves queued repairs untouched during dry-run intake", async () => {
-    await host.harness.behavior.setSettings({ workflow: JSON.stringify({ workflow: { plan: { enabled: false }, review: { enabled: false }, ship: { action: "merge" } } }) });
+    await host.harness.behavior.setSettings({ workflow: flowDoc({ ship: { action: "merge" } }) });
     await host.harness.behavior.callRpc("cos_intake_now", {});
     await report("build"); await idle();
     const store = new StateStore(host.bb.storage.database());
@@ -960,7 +977,7 @@ describe("chief-of-staff server", () => {
     type Intake = { results: { considered: number; started: { issue: number; threadId: string }[]; skipped: { issue: number; reason: string }[] }[] };
     const intake = (dryRun = false) => host.harness.behavior.callRpc("cos_intake_now", dryRun ? { dryRun: true } : {}) as Promise<Intake>;
     const configure = async (maxConcurrent: number, maxConcurrentTotal = 10) => {
-      await host.harness.behavior.setSettings({ repos: JSON.stringify({ repos: [{ owner: "acme", repo: "app", projectId: "proj_1", issueFilter: { labels: ["agent-ready"] }, maxConcurrent, checkCommand: "npm test", allow: { intake: true, openPr: true, merge: true, release: false, deploy: false } }] }), maxConcurrentTotal });
+      await host.harness.behavior.setSettings({ repos: JSON.stringify({ repos: [{ owner: "acme", repo: "app", projectId: "proj_1", issueFilter: { labels: ["agent-ready"] }, maxConcurrent, allow: { intake: true, openPr: true, merge: true, release: false, deploy: false } }] }), maxConcurrentTotal });
     };
     /** Open-PR list requests (state=open, no head filter), told apart from the head lookups. */
     let listCalls: string[] = [];
@@ -1067,7 +1084,7 @@ describe("chief-of-staff server", () => {
     const action = (act: string) => host.harness.behavior.callRpc("cos_item_action", { id: items()[0]!.id, action: act });
     /** Writes of the issue's status comment ("started an agent"), created or edited. */
     const statusWrites = () => ghCalls.filter((c) => (c.method === "POST" || c.method === "PATCH") && c.path.includes("/issues/") && c.path.includes("/comments") && String((c.body as { body?: string } | undefined)?.body ?? "").startsWith("<!-- cos-status -->")).length;
-    const merging = JSON.stringify({ workflow: { plan: { enabled: false }, review: { enabled: false }, ship: { action: "merge" } } });
+    const merging = flowDoc({ ship: { action: "merge" } });
     const FAILED = "previous task failed; retry it or relabel the issue";
     const DONE = "previous task is done; relabel the issue to start again";
     const PR_CLOSED = "previous task's PR was closed without merging; relabel the issue to start again";
@@ -1093,7 +1110,7 @@ describe("chief-of-staff server", () => {
     });
 
     it("after a workflow that ships by pushing finishes", async () => {
-      await host.harness.behavior.setSettings({ workflow: JSON.stringify({ workflow: { plan: { enabled: false }, review: { enabled: false }, ship: { action: "push" } } }) });
+      await host.harness.behavior.setSettings({ workflow: flowDoc({ ship: { action: "push" } }) });
       await intake();
       await report("build"); await idle();
       expect(items()[0]).toMatchObject({ status: "done", prNumber: null });
@@ -1365,7 +1382,7 @@ describe("chief-of-staff server", () => {
       });
 
       it("starts again after the filter's assignee is assigned again", async () => {
-        await host.harness.behavior.setSettings({ repos: JSON.stringify({ repos: [{ owner: "acme", repo: "app", projectId: "proj_1", issueFilter: { labels: [], assignee: "dan" }, maxConcurrent: 2, checkCommand: "npm test", allow: { intake: true, openPr: true, merge: true, release: false, deploy: false } }] }) });
+        await host.harness.behavior.setSettings({ repos: JSON.stringify({ repos: [{ owner: "acme", repo: "app", projectId: "proj_1", issueFilter: { labels: [], assignee: "dan" }, maxConcurrent: 2, allow: { intake: true, openPr: true, merge: true, release: false, deploy: false } }] }) });
         issueNow(2, [{ event: "assigned", created_at: iso(2), assignee: { login: "someone-else" } }]);
         at(3);
         // Without filter labels, a relabel would not restart it: the reason says to reassign.
@@ -1375,7 +1392,7 @@ describe("chief-of-staff server", () => {
       });
 
       it("counts an assignment to anyone when the filter's assignee is *", async () => {
-        await host.harness.behavior.setSettings({ repos: JSON.stringify({ repos: [{ owner: "acme", repo: "app", projectId: "proj_1", issueFilter: { labels: [], assignee: "*" }, maxConcurrent: 2, checkCommand: "npm test", allow: { intake: true, openPr: true, merge: true, release: false, deploy: false } }] }) });
+        await host.harness.behavior.setSettings({ repos: JSON.stringify({ repos: [{ owner: "acme", repo: "app", projectId: "proj_1", issueFilter: { labels: [], assignee: "*" }, maxConcurrent: 2, allow: { intake: true, openPr: true, merge: true, release: false, deploy: false } }] }) });
         issueNow(2, [{ event: "assigned", created_at: iso(2), assignee: { login: "someone" } }]);
         at(3);
         expect((await intake()).started.map((s) => s.issue)).toEqual([12]);
@@ -2383,7 +2400,7 @@ describe("chief-of-staff server", () => {
   });
 
   it("does not nudge the idle builder while the independent reviewer works", async () => {
-    await host.harness.behavior.setSettings({ workflow: JSON.stringify({ workflow: { plan: { enabled: false } } }) });
+    await host.harness.behavior.setSettings({ workflow: flowDoc({ review: true }) });
     await host.harness.behavior.callRpc("cos_intake_now", {});
     await report("build");
     await idle();
@@ -2448,7 +2465,7 @@ describe("chief-of-staff server", () => {
   });
 
   it("counts a CI failure again when a fix pushes no new commit", async () => {
-    await host.harness.behavior.setSettings({ workflow: JSON.stringify({ workflow: { plan: { enabled: false }, review: { enabled: false }, ship: { action: "merge", maxCiFixes: 1 } } }) });
+    await host.harness.behavior.setSettings({ workflow: flowDoc({ ship: { action: "merge", maxAttempts: 1 } }) });
     ghRoutes["GET /repos/acme/app/commits/abc/check-runs"] = () => ({ body: { check_runs: [{ id: 1, name: "ci", status: "completed", conclusion: "failure", html_url: "https://github.com/acme/app/actions/runs/99" }] } });
     ghRoutes["GET /repos/acme/app/actions/runs/99/jobs"] = () => ({ body: { jobs: [] } });
     openPulls = [];
@@ -2595,15 +2612,47 @@ describe("chief-of-staff server", () => {
     const byIssue = (n: number) => all.find((e) => e.issueNumber === n)!;
 
     // Was running its checks: Build done, the Verify check re-runs, then ships.
-    expect(byIssue(30).workflowName).toBe("acme/app (converted)");
+    expect(byIssue(30).workflowName).toBe("Build, verify, ship");
     expect(byIssue(30).steps.find((st) => st.id === "build")!.status).toBe("done");
     expect(ranChecks()).toBe(1);
     expect(byIssue(30)).toMatchObject({ detail: "done" });
-    // A confirmed open PR finishes the converted PR-only workflow.
+    // A confirmed open PR finishes the PR-only workflow.
     expect(byIssue(31)).toMatchObject({ detail: "done", prNumber: 7 });
     expect(byIssue(31).steps.find((st) => st.id === "ship")).toMatchObject({ status: "done" });
     // Was waiting on a question: still waiting, same question.
     expect(byIssue(32)).toMatchObject({ detail: "waiting_on_human", waitingKind: "question", waitingReason: "Build: Question: which DB?" });
+  });
+
+  it("runs a 0.4.2 repository on the workflow built from its old keys, and adopts its tasks onto it", async () => {
+    const legacyRepos = JSON.stringify({ repos: [{ owner: "acme", repo: "app", projectId: "proj_1", issueFilter: { labels: ["agent-ready"] }, checkCommand: "npm test", mergeFilter: { requireApproval: false }, allow: { intake: false, openPr: true } }] });
+    await host.harness.behavior.setSettings({ repos: legacyRepos, workflow: "" });
+    const overview = (await host.harness.behavior.callRpc("cos_overview", null)) as { warnings: string[]; errors: string[] };
+    expect(overview.errors).toEqual([]);
+    expect(overview.warnings).toContainEqual(expect.stringMatching(/acme\/app runs workflow "repo-acme-app".*save/));
+    // allow.intake: false still pauses intake.
+    await host.harness.behavior.callRpc("cos_intake_now", {});
+    expect(host.harness.inspection.sdk.callsTo("threads.spawn")).toHaveLength(0);
+
+    const db = host.bb.storage.database();
+    const at = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO work_items (id, repo, issue_number, issue_title, thread_id, environment_id, branch, pr_number, pr_url, status, source, created_at, updated_at, stage, waiting_kind, waiting_reason)
+       VALUES ('old-verify', 'acme/app', 30, 'Old task', 'thr_1', 'env_1', 'cos/old', NULL, NULL, 'cos', 'intake', @at, @at, 'verify', NULL, NULL)`,
+    ).run({ at });
+    host = await host.harness.lifecycle.reload(plugin);
+    await host.harness.behavior.runService("cos-reconcile").done;
+    await settleJobs();
+    const all = ((await host.harness.behavior.callRpc("cos_roster", { includeDone: true })) as { entries: (Entry & { issueNumber: number; workflowName: string; steps: { id: string; status: string }[] })[] }).entries;
+    const adopted = all.find((e) => e.issueNumber === 30)!;
+    expect(adopted.workflowName).toBe("acme/app (converted)");
+    expect(adopted.steps.map((st) => st.id)).toEqual(["plan", "build", "verify", "review", "ship"]);
+    expect(adopted.steps.find((st) => st.id === "build")!.status).toBe("done");
+    // Its check command ran, and the reviewer comes next.
+    expect(ranChecks()).toBe(1);
+    expect(adopted).toMatchObject({ current: ["Review"] });
+
+    const started = (await host.harness.behavior.callRpc("cos_start_task", { repo: "acme/app", title: "Improve login", body: "Explain errors" })) as { workflow: string };
+    expect(started.workflow).toBe("acme/app (converted)");
   });
 
   describe("provider usage limits (the Claude or Codex 5-hour window)", () => {
@@ -2701,7 +2750,7 @@ describe("chief-of-staff server", () => {
     });
 
     it("waits out a step thread's limit and takes the report of the retried turn", async () => {
-      await host.harness.behavior.setSettings({ workflow: JSON.stringify({ workflow: { plan: { enabled: false } } }) });
+      await host.harness.behavior.setSettings({ workflow: flowDoc({ review: true }) });
       await host.harness.behavior.callRpc("cos_intake_now", {});
       await report("build");
       await idle();
@@ -2763,7 +2812,7 @@ describe("chief-of-staff server", () => {
     });
 
     it("does not read a parked step thread's events on every sweep", async () => {
-      await host.harness.behavior.setSettings({ workflow: JSON.stringify({ workflow: { plan: { enabled: false } } }) });
+      await host.harness.behavior.setSettings({ workflow: flowDoc({ review: true }) });
       await host.harness.behavior.callRpc("cos_intake_now", {});
       await report("build");
       await idle();
@@ -2778,7 +2827,7 @@ describe("chief-of-staff server", () => {
     });
 
     it("keeps a step thread whose limit did not lift with the person on later sweeps", async () => {
-      await host.harness.behavior.setSettings({ workflow: JSON.stringify({ workflow: { plan: { enabled: false } } }) });
+      await host.harness.behavior.setSettings({ workflow: flowDoc({ review: true }) });
       await host.harness.behavior.callRpc("cos_intake_now", {});
       await report("build");
       await idle();
@@ -2808,7 +2857,7 @@ describe("chief-of-staff server", () => {
 
   it("starts an ad-hoc task described by the operator or another agent", async () => {
     const started = (await host.harness.behavior.callRpc("cos_start_task", { repo: "acme/app", title: "Add rate limiting", body: "Limit /login to 5 req/min" })) as { id: string; workflow: string };
-    expect(started.workflow).toBe("acme/app (converted)");
+    expect(started.workflow).toBe("Build, verify, ship");
     const spawn = host.harness.inspection.sdk.callsTo("threads.spawn")[0][0] as { prompt: string };
     expect(spawn.prompt).toContain("Add rate limiting");
     expect(spawn.prompt).toContain("Limit /login to 5 req/min");
@@ -2843,7 +2892,7 @@ describe("chief-of-staff server", () => {
     paused.repos[0].allow.intake = false;
     await host.harness.behavior.setSettings({ repos: JSON.stringify(paused) });
     const started = await host.harness.behavior.callRpc("cos_start_task", { repo: "acme/app", title: "Improve login", body: "Explain errors" }) as { id: string; workflow: string };
-    expect(started.workflow).toBe("acme/app (converted)");
+    expect(started.workflow).toBe("Build, verify, ship");
     const entry = await roster();
     expect(entry).toMatchObject({ id: started.id, issueNumber: null, issueUrl: null, current: ["Build"] });
     const spawn = host.harness.inspection.sdk.callsTo("threads.spawn")[0][0] as { prompt: string };
@@ -3186,7 +3235,7 @@ describe("chief-of-staff server", () => {
     });
 
     it("does not react to failing CI until the logs can be downloaded", async () => {
-      await host.harness.behavior.setSettings({ workflow: JSON.stringify({ workflow: { plan: { enabled: false }, review: { enabled: false }, ship: { action: "merge" } } }) });
+      await host.harness.behavior.setSettings({ workflow: flowDoc({ ship: { action: "merge" } }) });
       ghRoutes["GET /repos/acme/app/commits/abc/check-runs"] = () => ({ body: { check_runs: [{ id: 1, name: "ci", status: "completed", conclusion: "failure", html_url: "https://github.com/acme/app/actions/runs/99" }] } });
       ghRoutes["GET /repos/acme/app/actions/runs/99/jobs"] = () => ({ body: { jobs: [{ id: 5, name: "test", conclusion: "failure" }] } });
       let refuse = true;
@@ -3226,11 +3275,27 @@ describe("chief-of-staff server", () => {
     expect(prompt).toContain("5 of the latest 100 comments were left out");
   });
 
-  it("validates and stores the workflow from the configurator", async () => {
-    await expect(host.harness.behavior.callRpc("cos_set_config", { workflow: JSON.stringify({ workflow: { ship: { action: "deploy" } } }) })).rejects.toThrow(/workflow/);
-    await host.harness.behavior.callRpc("cos_set_config", { workflow: JSON.stringify({ workflow: { review: { mode: "self", instructions: "Check a11y" } } }) });
+  it("validates and stores the workflow from the configurator, rejecting the old stage format", async () => {
+    await expect(host.harness.behavior.callRpc("cos_set_config", { workflow: JSON.stringify({ workflow: { review: { mode: "self", instructions: "Check a11y" } } }) })).rejects.toThrow(/workflow: .*old stage format.*workflows document/);
+    const doc = flowDoc({ review: true });
+    await host.harness.behavior.callRpc("cos_set_config", { workflow: doc });
     const config = (await host.harness.behavior.callRpc("cos_get_config", null)) as { workflow: string };
-    expect(JSON.parse(config.workflow).workflow.review).toEqual({ mode: "self", instructions: "Check a11y" });
+    expect(JSON.parse(config.workflow)).toEqual(JSON.parse(doc));
+  });
+
+  it("runs the default workflow, with a config error, while the setting still holds the old stage format", async () => {
+    // Saving it is rejected now; an install stored it before, and stored settings are read unvalidated.
+    const validator = settingDescriptors.workflow.experimental_schema["~standard"];
+    const accept = vi.spyOn(validator, "validate").mockImplementation((value: unknown) => ({ value: value as string }));
+    try {
+      await host.harness.behavior.setSettings({ workflow: JSON.stringify({ workflow: { plan: { enabled: false }, review: { enabled: false } } }) });
+    } finally {
+      accept.mockRestore();
+    }
+    const overview = (await host.harness.behavior.callRpc("cos_overview", null)) as { errors: string[] };
+    expect(overview.errors).toEqual([expect.stringMatching(/^workflow: .*old stage format.*workflows document/)]);
+    await host.harness.behavior.callRpc("cos_intake_now", {});
+    expect(await roster()).toMatchObject({ current: ["Plan"] });
   });
 
 });

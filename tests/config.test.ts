@@ -51,7 +51,7 @@ describe("config parsing", () => {
     expect(parse({ briefComments: "everyone" }).ok).toBe(false);
   });
 
-  it("folds legacy keys into the current shape and drops the rest", () => {
+  it("folds legacy keys into the current shape, with a workflow of its own, and drops the rest", () => {
     const legacy = {
       owner: "acme", repo: "app", projectId: "proj_1",
       checkCommand: "npm test", allow: { intake: false, openPr: true, merge: true, release: true, deploy: true },
@@ -63,9 +63,45 @@ describe("config parsing", () => {
     if (!result.ok) throw new Error(result.error);
     const repo = result.value[0] as unknown as Record<string, unknown>;
     expect(repo.intake).toBe(false);
-    expect(repo.workflow).toEqual({ verify: { command: "npm test" }, ship: { requireApproval: false } });
+    expect(repo.workflow).toBe("repo-acme-app");
+    expect(result.workflows.map((w) => w.id)).toEqual(["repo-acme-app"]);
+    expect(result.workflows[0]!.steps.find((s) => s.type === "check")).toMatchObject({ command: "npm test" });
+    expect(result.workflows[0]!.steps.find((s) => s.type === "ship")).toMatchObject({ requireApproval: false });
+    expect(result.warnings).toEqual([expect.stringMatching(/acme\/app runs workflow "repo-acme-app".*save/i)]);
     expect(repo.issueFilter).toEqual({ labels: ["bot"] });
     for (const gone of ["checkCommand", "allow", "mergeFilter", "deployCommand", "versionStrategy", "branchPrefix"]) expect(repo[gone]).toBeUndefined();
+  });
+
+  it("reads only the check command and merge approval of per-repo stage settings, naming the rest", () => {
+    const stages = { verify: { command: "npm test", maxAttempts: 4 }, review: { enabled: false }, ship: { requireApproval: false } };
+    const result = parseRepos(JSON.stringify({ repos: [{ owner: "acme", repo: "app", projectId: "proj_1", workflow: stages }] }));
+    if (!result.ok) throw new Error(result.error);
+    expect(result.value[0]!.workflow).toBe("repo-acme-app");
+    expect(result.workflows[0]!.steps.map((s) => s.id)).toEqual(["plan", "build", "verify", "review", "ship"]);
+    expect(result.warnings).toContainEqual("acme/app: the old stage settings verify.maxAttempts, review.enabled are ignored (a step they switched off runs again); only the check command and merge approval are kept");
+    // A stage left on is not one that runs again.
+    const on = parseRepos(JSON.stringify({ repos: [{ owner: "acme", repo: "app", projectId: "proj_1", workflow: { verify: { command: "npm test", enabled: true } } }] }));
+    expect(on.ok && on.warnings).toContainEqual("acme/app: the old stage settings verify.enabled are ignored; only the check command and merge approval are kept");
+    // Nothing left to convert: the default workflow, and a warning.
+    const other = parseRepos(JSON.stringify({ repos: [{ owner: "acme", repo: "app", projectId: "proj_1", workflow: { review: { enabled: false } } }] }));
+    if (!other.ok) throw new Error(other.error);
+    expect(other.value[0]!.workflow).toBeUndefined();
+    expect(other.workflows).toEqual([]);
+    expect(other.warnings).toEqual([expect.stringMatching(/acme\/app.*review\.enabled.*ignored/)]);
+  });
+
+  it("rejects a check command its workflow cannot hold", () => {
+    expect(parseRepos(JSON.stringify({ repos: [{ owner: "acme", repo: "app", projectId: "proj_1", checkCommand: "x".repeat(2001) }] }))).toEqual({ ok: false, error: "repos.0: the check command is longer than 2000 characters" });
+    // Also before its repository is known.
+    expect(parseRepos(JSON.stringify({ repos: [{ projectId: "proj_1", workflow: { verify: { command: "x".repeat(2001) } } }] })).ok).toBe(false);
+  });
+
+  it("gives repositories whose names slug alike workflows of their own", () => {
+    const entry = (owner: string) => ({ owner, repo: "app", projectId: "proj_1", checkCommand: `test ${owner}` });
+    const result = parseRepos(JSON.stringify({ repos: [entry("acme.x"), entry("acme_x"), entry("acme-x")] }));
+    if (!result.ok) throw new Error(result.error);
+    expect(result.value.map((r) => r.workflow)).toEqual(["repo-acme-x-app", "repo-acme_x-app", "repo-acme-x-app-2"]);
+    expect(result.workflows.map((w) => w.id)).toEqual(["repo-acme-x-app", "repo-acme_x-app", "repo-acme-x-app-2"]);
   });
 
   it("parses GitHub remote URLs", () => {

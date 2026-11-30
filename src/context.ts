@@ -7,15 +7,16 @@ import { GitHubClient, GitHubLimiter, describeReset, redact } from "./github";
 import type { StateStore } from "./state";
 import type { SettingsHandle, SettingsValues } from "./settings";
 import { DEFAULT_POLICY, label, type MachinePolicy } from "./machine";
-import { DEFAULT_DOCUMENT, fromStages, mergeStages, parseWorkflows, type LegacyStages, type Workflow, type WorkflowsDocument } from "./workflow";
+import { DEFAULT_DOCUMENT, addWorkflows, parseWorkflows, type Workflow, type WorkflowsDocument } from "./workflow";
 
 export interface LoadedConfig {
   values: SettingsValues;
   repos: RepoConfig[];
-  /** The workflows repositories can run, and which one is the default. */
+  /**
+   * The workflows repositories can run, and which one is the default: the
+   * workflow setting plus the workflows built for repositories from 0.4.2.
+   */
   workflows: WorkflowsDocument;
-  /** The stage config when the setting still uses the old format (repo stage overrides merge over it). */
-  legacyStages: LegacyStages | null;
   errors: string[];
   warnings: string[];
   policy: MachinePolicy;
@@ -111,14 +112,12 @@ export function createContext(bb: BbPluginApi, store: StateStore, settings: Sett
       const workflowResult = parseWorkflows(values.workflow ?? "");
       if (!workflowResult.ok) errors.push(`workflow: ${workflowResult.error}`);
       else warnings.push(...workflowResult.warnings);
-      const workflows = workflowResult.ok ? workflowResult.value : DEFAULT_DOCUMENT;
-      const legacyStages = workflowResult.ok ? workflowResult.legacy : null;
+      const workflows = addWorkflows(workflowResult.ok ? workflowResult.value : DEFAULT_DOCUMENT, reposResult.ok ? reposResult.workflows : []);
       const repos = reposResult.ok ? reposResult.value : [];
       const value: LoadedConfig = {
         values,
         repos,
         workflows,
-        legacyStages,
         errors,
         warnings,
         policy: DEFAULT_POLICY,
@@ -231,13 +230,10 @@ export function liveWarnings(cos: Pick<Cos, "githubLimit" | "now" | "store">, co
   return warnings;
 }
 
-/** The workflow a repository runs: its chosen id, its converted stage overrides, or the default. */
-export function workflowForRepo(config: Pick<LoadedConfig, "workflows" | "legacyStages">, repo: RepoConfig | undefined): Workflow {
+/** The workflow a repository runs: the one it chose by id, else the default. */
+export function workflowForRepo(config: Pick<LoadedConfig, "workflows">, repo: RepoConfig | undefined): Workflow {
   const doc = config.workflows;
   const fallback = doc.workflows.find((w) => w.id === doc.default) ?? doc.workflows[0]!;
   const choice = repo?.workflow;
-  if (!choice) return fallback;
-  if (typeof choice === "string") return doc.workflows.find((w) => w.id === choice) ?? fallback;
-  const slug = `${repo.owner}-${repo.repo}`.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").slice(0, 34);
-  return fromStages(mergeStages(config.legacyStages ?? {}, choice), `repo-${slug}`, `${repo.owner}/${repo.repo} (converted)`);
+  return (choice && doc.workflows.find((w) => w.id === choice)) || fallback;
 }

@@ -544,8 +544,10 @@ Stored in the `workflow` setting:
 Workflows are validated before saving: no loops through arrows (use “on fail”
 to go back), code-writing steps, checks and ship must run one after another,
 “on fail” must point back to an earlier step, and checks and ship need a
-code-writing step before them. The fixed-stage config from earlier versions is
-converted automatically.
+code-writing step before them. The fixed-stage `workflow` setting of unreleased
+versions (`{"workflow": {"plan": ...}}`) is not read: it is a config error, and
+repositories run the default workflow until you replace it in Configure →
+Advanced JSON with a workflows document, or clear it.
 
 ### Starting a task without an issue
 
@@ -662,9 +664,14 @@ and their comments are then left out. Make the membership public, use a token
 that can see it, or add them as collaborators.
 
 `workflow` names one of your workflows (empty: the default). Entries written
-for earlier versions keep working: per-stage overrides and `checkCommand` are
-converted into a workflow for that repository, `allow.intake: false` pauses
-intake, and options of the removed routines feature are ignored.
+for 0.4.2 keep working. `checkCommand` and `mergeFilter.requireApproval: false`
+give the repository a workflow of its own, "owner/repo (converted)": Plan,
+Build, Verify (the check command), Review, then a pull request, with or without
+the merge approval. Configure lists it under Workflows, and your next save
+there stores it and points the repository at it. `allow.intake: false` pauses
+intake, and options of the removed routines feature are ignored. Per-repo stage
+settings from unreleased versions keep only their check command and merge
+approval.
 
 ## Trust model
 

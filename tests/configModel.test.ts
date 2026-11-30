@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { parseRepos } from "../src/config";
 import type { RepoConfig } from "../src/config";
+import { workflowForRepo } from "../src/context";
+import { addWorkflows, parseWorkflows, serializeWorkflows, type WorkflowsDocument } from "../src/workflow";
 import { blankRepo, saveWarnings, detachWorkflow, generalSettingsProblems, inferIdentity, loadRepos, parseList, parseRepoSlug, selectProject, serializeRepos, validateRepos } from "../src/configModel";
 
 const reposJson = JSON.stringify({
   repos: [
-    { owner: "acme", repo: "app", projectId: "proj_1", issueFilter: { labels: ["agent-ready"] }, workflow: { review: { enabled: false } } },
+    { owner: "acme", repo: "app", projectId: "proj_1", issueFilter: { labels: ["agent-ready"] }, workflow: "careful" },
     { owner: "acme", repo: "api", projectId: "proj_2" },
   ],
 });
@@ -17,7 +19,7 @@ describe("configModel", () => {
     expect(loaded.items).toHaveLength(2);
     expect(loaded.items[1]!.maxConcurrent).toBe(2);
     expect(loaded.items[1]!.intake).toBe(true);
-    expect(loaded.items[0]!.workflow).toEqual({ review: { enabled: false } });
+    expect(loaded.items[0]!.workflow).toBe("careful");
     const again = loadRepos(serializeRepos(loaded.items));
     expect(again).toEqual(loaded);
     const server = parseRepos(serializeRepos(loaded.items));
@@ -88,10 +90,48 @@ describe("configModel", () => {
     expect(validateRepos([{ ...loaded.items[0]!, projectId: "" }])[0]).toBeTruthy();
   });
 
-  it("loads legacy entries with their old keys folded in", () => {
-    const loaded = loadRepos(JSON.stringify({ repos: [{ projectId: "p", checkCommand: "make test", allow: { intake: false } }] }));
+  it("loads 0.4.2 entries with their old keys folded in and a workflow of their own", () => {
+    const loaded = loadRepos(JSON.stringify({ repos: [{ projectId: "p", checkCommand: "make test", allow: { intake: false } }, { owner: "acme", repo: "app", projectId: "q", mergeFilter: { requireApproval: false } }] }));
     if (!loaded.ok) throw new Error(loaded.error);
-    expect(loaded.items[0]).toMatchObject({ intake: false, workflow: { verify: { command: "make test" } } });
+    expect(loaded.items[0]).toMatchObject({ intake: false, workflow: "repo-p" });
+    expect(loaded.items[1]).toMatchObject({ intake: true, workflow: "repo-acme-app" });
+    expect(loaded.workflows.map((w) => [w.id, w.name])).toEqual([["repo-p", "p (converted)"], ["repo-acme-app", "acme/app (converted)"]]);
+    expect(loaded.workflows[0]!.steps.find((s) => s.type === "check")).toMatchObject({ command: "make test" });
+  });
+
+  it("names a converted entry after the repository its project points at, as the server does", () => {
+    const raw = JSON.stringify({ repos: [{ projectId: "p", checkCommand: "make test" }, { projectId: "q", checkCommand: "make test" }] });
+    const loaded = loadRepos(raw, [{ id: "p", remote: "git@github.com:Acme/App.git" }, { id: "q", remote: null }]);
+    if (!loaded.ok) throw new Error(loaded.error);
+    expect(loaded.workflows.map((w) => [w.id, w.name])).toEqual([["repo-acme-app", "Acme/App (converted)"], ["repo-q", "q (converted)"]]);
+    expect(loaded.items.map((r) => [r.owner, r.repo, r.workflow])).toEqual([["", "", "repo-acme-app"], ["", "", "repo-q"]]);
+    const server = parseRepos(raw, new Map([["p", "git@github.com:Acme/App.git"]]));
+    expect(server.ok && server.value[0]!.workflow).toBe("repo-acme-app");
+  });
+
+  it("saves a 0.4.2 entry as a repository and a workflow that run the same, without the old keys", () => {
+    const legacy = { owner: "acme", repo: "app", projectId: "p", checkCommand: "npm test", mergeFilter: { requireApproval: false }, allow: { intake: false, openPr: true } };
+    const raw = JSON.stringify({ repos: [legacy] });
+    const before = parseRepos(raw);
+    if (!before.ok) throw new Error(before.error);
+    const stored = parseWorkflows("");
+    if (!stored.ok) throw new Error(stored.error);
+    const effective = (repos: RepoConfig[], doc: WorkflowsDocument) => workflowForRepo({ workflows: doc }, repos[0]);
+
+    const loaded = loadRepos(raw);
+    if (!loaded.ok) throw new Error(loaded.error);
+    const savedRepos = serializeRepos(loaded.items);
+    const savedWorkflows = serializeWorkflows(addWorkflows(stored.value, loaded.workflows));
+    for (const gone of ["checkCommand", "mergeFilter", "allow"]) expect(JSON.parse(savedRepos).repos[0]).not.toHaveProperty(gone);
+
+    const after = parseRepos(savedRepos);
+    const afterDoc = parseWorkflows(savedWorkflows);
+    if (!after.ok || !afterDoc.ok) throw new Error("does not load");
+    expect(after.workflows).toEqual([]);
+    expect(after.warnings).toEqual([]);
+    expect(after.value[0]!.intake).toBe(false);
+    expect(effective(after.value, afterDoc.value)).toEqual(effective(before.value, addWorkflows(stored.value, before.workflows)));
+    expect(effective(after.value, afterDoc.value).steps.find((s) => s.type === "check")).toMatchObject({ command: "npm test" });
   });
 
   it("validates missing identity, duplicates and project", () => {
@@ -192,8 +232,7 @@ describe("detachWorkflow", () => {
   const repo = (owner: string, workflow?: RepoConfig["workflow"]) => ({ ...blankRepo("proj"), owner, repo: "app", ...(workflow !== undefined ? { workflow } : {}) });
 
   it("clears only repositories set to the deleted workflow", () => {
-    const legacy = { review: { enabled: false } } as RepoConfig["workflow"];
-    const repos = [repo("a", "gone"), repo("b", "other"), repo("c"), repo("d", legacy)];
+    const repos = [repo("a", "gone"), repo("b", "other"), repo("c")];
     const { repos: next, detached } = detachWorkflow(repos, "gone");
     expect(next[0]!.workflow).toBeUndefined();
     expect(next.slice(1)).toEqual(repos.slice(1));
@@ -223,8 +262,9 @@ describe("loadRepos against the server's parseRepos", () => {
       '{"repos": [{"owner": "acme", "repo": "app", "projectId": "proj_1", "issueFilter": {"labels": []}}]}',
       '{"repos": [{"owner": "owner", "repo": "repo", "projectId": "proj_xxxxxxxxxx"}]}',
       '{"repos": [{"owner": "acme", "repo": "app", "projectId": "p"}, {"owner": "acme", "repo": "app", "projectId": "p"}]}',
-      // The old stage settings, converted on load.
+      // Settings from 0.4.2 and per-repo stage settings from unreleased versions, converted on load.
       '{"repos": [{"owner": "acme", "repo": "app", "projectId": "p", "checkCommand": "npm test", "allow": {"intake": true, "openPr": true, "merge": false}}]}',
+      '{"repos": [{"owner": "acme", "repo": "app", "projectId": "p", "workflow": {"verify": {"command": "npm test", "maxAttempts": 3}, "review": {"enabled": false}}}]}',
       '{"repos": [{"owner": "acme", "repo": "app", "projectId": "p", "issueFilter": {"labels": ["a"], "assignee": ""}}]}',
     ];
     for (const raw of accepted) {
@@ -234,6 +274,7 @@ describe("loadRepos against the server's parseRepos", () => {
   });
 
   it("fails on what the server rejects outright", () => {
-    for (const raw of ["{", "[]", '{"repos": "none"}', '{"repos": [{"owner": "acme", "repo": "app", "projectId": "p", "maxConcurrent": -1}]}']) expect(loadRepos(raw).ok, raw).toBe(false);
+    const longCheck = JSON.stringify({ repos: [{ owner: "acme", repo: "app", projectId: "p", checkCommand: "x".repeat(2001) }] });
+    for (const raw of ["{", "[]", '{"repos": "none"}', '{"repos": [{"owner": "acme", "repo": "app", "projectId": "p", "maxConcurrent": -1}]}', longCheck]) expect(loadRepos(raw).ok, raw).toBe(false);
   });
 });

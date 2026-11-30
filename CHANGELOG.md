@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **0.4.2 settings become a workflow you can see and edit.** A 0.4.2
+  repository with `checkCommand` or `mergeFilter.requireApproval: false` runs a
+  workflow of its own, named "owner/repo (converted)", built from those keys as
+  before: Plan, Build, Verify (the check command), Review, Ship (a pull request,
+  with or without the merge approval). It now shows in Configure → Workflows,
+  and the next save from Configure stores it in the workflows and points the
+  repository at it, dropping the old keys. Until then it is rebuilt on every
+  load, and the overview says so. Per-repo stage settings from unreleased
+  versions are read the same way: their check command (`verify.command`) and
+  merge approval (`ship.requireApproval`) are kept, and every other stage field
+  is ignored, with a warning that names the repository (a stage they switched
+  off runs again). A `workflow` setting in the old stage format
+  (`{"workflow": {"plan": ...}}`) is a config error: replace it in Configure →
+  Advanced JSON with a workflows document, or clear it. Until then,
+  repositories run the default workflow.
+
 - **Oldest issues first.** Intake took matching issues newest first (GitHub's
   default listing order), so a long-waiting issue could sit behind every new
   one. It now takes the oldest first. Each repository has a **Pick up first**
@@ -726,8 +742,7 @@
   runs any step again from there (`bb cos item rerun <id> --step <step>`).
 - `cos_report` takes the `step` id; agents on read-only steps get their own
   threads (in the task's workspace once code exists).
-- Migration: the stage config converts into a workflow (repos with stage
-  overrides get their own), and tasks in flight continue at their stage.
+- Migration: tasks in flight continue at their stage.
 
 - **Delivery workflow: Plan → Build → Verify → Review → Ship.** Chief of Staff
   takes every task through these stages and only moves on when the agent
@@ -774,19 +789,19 @@
   preview are gone, along with the release, deploy and batch-merge steps.
 - **Fewer settings.** Repositories keep: project, issue labels / assignee,
   intake on/off, max agents, agent (provider, model, permission mode),
-  reviewers, merge strategy, and per-stage workflow overrides. Removed:
+  reviewers, merge strategy, and the workflow they run. Removed:
   `allow.*` flags (Ship's action decides), `checkCommand` (now Verify's
   command), deploy / release / version / tag options, merge filters, conflict
   handling, branch prefix and renaming, team reviewers, PR labels, milestone
   and explicit-number filters. General drops the CI poll interval (fixed at 2
   minutes), auto-retry of stalled agents, and the notification webhook.
   Ship gains `requireApproval` for merging.
-- Existing settings keep working: `checkCommand` becomes the repo's verify
-  command, `allow.intake: false` pauses intake, `mergeFilter.requireApproval:
-  false` lifts the merge approval gate; other removed keys are ignored. Items in
-  flight are migrated onto stages in place. `maxFixRetries` is replaced by the
-  per-stage budgets (`verify.maxAttempts`, `review.maxRounds`,
-  `ship.maxCiFixes`).
+- Existing settings keep working: `checkCommand` becomes the command of the
+  repo's Verify step, `allow.intake: false` pauses intake,
+  `mergeFilter.requireApproval: false` lifts the merge approval gate; other
+  removed keys are ignored. Items in flight are migrated onto workflows in
+  place. `maxFixRetries` is replaced by the per-step budgets (a check's and the
+  ship step's `maxAttempts`, an agent step's `maxRounds`).
 - Repo entries infer `owner`/`repo` from the BB project's GitHub remote;
   `{ "projectId": "proj_..." }` is enough. Explicit values still override.
 - Configurator: picking a BB project fills the GitHub repository from its

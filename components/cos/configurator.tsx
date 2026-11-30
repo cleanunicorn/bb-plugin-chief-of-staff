@@ -9,7 +9,7 @@ import type { GeneralSettings } from "../../rpcContract";
 import type { RepoConfig } from "../../src/config";
 import { isPlaceholderRepo, repoKey } from "../../src/config";
 import { blankRepo, saveWarnings, detachWorkflow, generalSettingsProblems, inferIdentity, intakeHasNoFilter, loadRepos, parseRepoSlug, selectProject, serializeRepos, validateRepos } from "../../src/configModel";
-import { DEFAULT_DOCUMENT, parseWorkflows, problemKey, serializeWorkflows, workflowProblems } from "../../src/workflow";
+import { DEFAULT_DOCUMENT, addWorkflows, parseWorkflows, problemKey, serializeWorkflows, workflowProblems } from "../../src/workflow";
 import type { WorkflowsDocument } from "../../src/workflow";
 import { WorkflowsEditor, type WorkflowReveal } from "./workflowEditor";
 import { ModelInput } from "./modelFields";
@@ -156,17 +156,15 @@ function RepoEditor({ repo, index, problems, open, onToggle, onChange, onRemove,
   const title = repo.owner && repo.repo ? repoKey(repo) : `Repository ${index + 1}`;
   const placeholder = isPlaceholderRepo(repo);
   const noFilter = !placeholder && intakeHasNoFilter(repo);
-  const workflowValue = typeof repo.workflow === "string" ? repo.workflow : repo.workflow ? "__legacy" : "";
-  const legacyOption = repo.workflow && typeof repo.workflow !== "string" ? [{ value: "__legacy", label: "Converted from the old stage settings" }] : [];
+  const workflowValue = repo.workflow ?? "";
   // Without a loaded workflow document there is no default to name, so show only what is stored.
   const workflowOptions = workflows
     ? [
         { value: "", label: `Default (${workflows.workflows.find((w) => w.id === workflows.default)?.name ?? workflows.default})` },
         ...workflows.workflows.map((w) => ({ value: w.id, label: w.name })),
-        ...(typeof repo.workflow === "string" && !workflows.workflows.some((w) => w.id === repo.workflow) ? [{ value: repo.workflow, label: `Missing: ${repo.workflow} (runs the default)` }] : []),
-        ...legacyOption,
+        ...(repo.workflow && !workflows.workflows.some((w) => w.id === repo.workflow) ? [{ value: repo.workflow, label: `Missing: ${repo.workflow} (runs the default)` }] : []),
       ]
-    : [{ value: "", label: "Default" }, ...(typeof repo.workflow === "string" && repo.workflow ? [{ value: repo.workflow, label: repo.workflow }] : []), ...legacyOption];
+    : [{ value: "", label: "Default" }, ...(repo.workflow ? [{ value: repo.workflow, label: repo.workflow }] : [])];
   return (
     <article className={cn("rounded-lg border bg-background", problems.length ? "border-destructive/60" : "border-border")}>
       <header className="flex flex-wrap items-center gap-2 px-3 py-2.5">
@@ -246,7 +244,7 @@ function RepoEditor({ repo, index, problems, open, onToggle, onChange, onRemove,
           </Group>
           <Group title="Workflow" icon="Workflow" cols={2}>
             <Field label="Workflow for this repository" hint={workflows ? "Edit workflows under Workflows. Tasks keep the workflow they started with." : "The stored workflows do not load, so this cannot be changed. Fix them in Advanced JSON."}>
-              {(id) => <Select id={id} value={workflowValue} disabled={!workflows} onChange={(v) => set("workflow", v === "__legacy" ? repo.workflow : v || undefined)} options={workflowOptions} />}
+              {(id) => <Select id={id} value={workflowValue} disabled={!workflows} onChange={(v) => set("workflow", v || undefined)} options={workflowOptions} />}
             </Field>
           </Group>
           <Group title="Pull requests" icon="GitPullRequest" cols={2}>
@@ -509,7 +507,11 @@ export function Configurator({
   // Parsed per JSON text, not per query result: a refetch that returns the same text keeps the same row objects, and so the rows' keys.
   const reposJson = config.data?.repos;
   const workflowJson = config.data?.workflow;
-  const loadedRepos = useMemo(() => (reposJson === undefined ? null : loadRepos(reposJson)), [reposJson]);
+  const projects = useMemo(() => settings.data?.projects ?? [], [settings.data]);
+  // Keyed by content: a settings refetch with the same projects must keep the same row objects too.
+  const projectsKey = JSON.stringify(projects.map((p) => [p.id, p.remote]));
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- projectsKey stands for projects
+  const loadedRepos = useMemo(() => (reposJson === undefined ? null : loadRepos(reposJson, projects)), [reposJson, projectsKey]);
   const loadedGeneral = settings.data?.values ?? null;
   const loadedWorkflow = useMemo(() => (workflowJson === undefined ? null : parseWorkflows(workflowJson)), [workflowJson]);
   // A document that fails to load is never shown, edited or saved from here: the fallbacks below would
@@ -518,15 +520,25 @@ export function Configurator({
   const workflowError = loadedWorkflow && !loadedWorkflow.ok ? loadedWorkflow.error : null;
   const reposBlocked = reposError !== null;
   const workflowBlocked = workflowError !== null;
-  const workflowDraft: WorkflowsDocument = workflow ?? (loadedWorkflow?.ok ? loadedWorkflow.value : DEFAULT_DOCUMENT);
+  // Repositories from 0.4.2 point at workflows built from their old keys; until saved, those are drafts in both documents.
+  const converted = useMemo(() => (loadedRepos?.ok && loadedWorkflow?.ok ? loadedRepos.workflows : []), [loadedRepos, loadedWorkflow]);
+  const workflowDraft: WorkflowsDocument = workflow ?? (loadedWorkflow?.ok ? addWorkflows(loadedWorkflow.value, converted) : DEFAULT_DOCUMENT);
 
-  const projects = useMemo(() => settings.data?.projects ?? [], [settings.data]);
   // Entries saved without owner/repo show the repository inferred from their project.
   const repoDraft = useMemo(() => repos ?? (loadedRepos?.ok ? loadedRepos.items.map((r) => repoKeys.carry(r, inferIdentity(r, projects))) : []), [repos, loadedRepos, projects, repoKeys]);
   const generalDraft = loadedGeneral ? { ...loadedGeneral, ...general } : null;
   const generalChanges = useMemo(() => general ?? {}, [general]);
-  const dirty = { repos: !reposBlocked && repos !== null, general: general !== null, workflow: !workflowBlocked && workflow !== null };
+  const edited = { repos: !reposBlocked && repos !== null, general: general !== null, workflow: !workflowBlocked && workflow !== null };
+  // A conversion is unsaved but is no edit: Discard cannot drop it (every load makes it again), and it locks nothing.
+  const dirty = { repos: edited.repos || converted.length > 0, general: edited.general, workflow: edited.workflow || converted.length > 0 };
+  // The workflows built for 0.4.2 repositories are saved with the workflow document; while it does not load, an
+  // edited repository pointing at one cannot be saved, or it would run the default.
+  const unsavable = useMemo(() => new Set(workflowBlocked && repos !== null && loadedRepos?.ok ? loadedRepos.workflows.map((w) => w.id) : []), [workflowBlocked, repos, loadedRepos]);
+  const conversionNote = converted.length
+    ? `Converted from 0.4.2 settings: ${converted.map((w) => `“${w.name}”`).join(", ")} ${converted.length === 1 ? "is a workflow" : "are workflows"} built from the repository's check command and merge approval. Save to store ${converted.length === 1 ? "it" : "them"}.`
+    : null;
   const visualDirty = dirty.repos || dirty.general || dirty.workflow;
+  const visualEdited = edited.repos || edited.general || edited.workflow;
   const advancedDirty = advancedRepos !== null || advancedWorkflow !== null;
   // An edited JSON document is checked with the parsers the server uses (its repositories check is stricter
   // still), so what is flagged here is what a save would be refused for.
@@ -538,6 +550,7 @@ export function Configurator({
   const advancedInvalid = advancedErrors.repos !== null || advancedErrors.workflow !== null;
   // The two editors lock each other, so at most one kind of draft is pending and Save has one meaning.
   const anyDirty = visualDirty || advancedDirty;
+  const anyEdited = visualEdited || advancedDirty;
   // A draft made before its document broke must not come back over the repaired one.
   useEffect(() => {
     if (reposBlocked) setRepos(null);
@@ -546,7 +559,13 @@ export function Configurator({
     if (workflowBlocked) setWorkflow(null);
   }, [workflowBlocked, setWorkflow]);
 
-  const repoIssues = useMemo(() => validateRepos(repoDraft), [repoDraft]);
+  const repoIssues = useMemo(() => {
+    const issues = validateRepos(repoDraft);
+    repoDraft.forEach((r, i) => {
+      if (r.workflow && unsavable.has(r.workflow)) (issues[i] ??= []).push("its workflow, built from its 0.4.2 settings, is saved with the workflows, which do not load: repair them in Advanced JSON first");
+    });
+    return issues;
+  }, [repoDraft, unsavable]);
   const workflowIssues = useMemo(() => workflowProblems(workflowDraft), [workflowDraft]);
   // Only what would be sent: a loaded value out of range must not block other edits.
   const generalIssues = useMemo(() => generalSettingsProblems(generalChanges), [generalChanges]);
@@ -587,8 +606,7 @@ export function Configurator({
   const usedBy = useMemo(() => {
     const out: Record<string, string[]> = {};
     for (const r of repoDraft) {
-      const id = typeof r.workflow === "string" ? r.workflow : r.workflow ? null : workflowDraft.default;
-      if (id) (out[id] ??= []).push(repoKey(r) || r.projectId);
+      (out[r.workflow || workflowDraft.default] ??= []).push(repoKey(r) || r.projectId);
     }
     return out;
   }, [repoDraft, workflowDraft]);
@@ -608,7 +626,7 @@ export function Configurator({
     }
   };
   useRealtime("cos-changed", () => {
-    if (!anyDirty) void refetchAll();
+    if (!anyEdited) void refetchAll();
   });
 
   // Editor setters: an edit replaces the last save's status line.
@@ -721,8 +739,10 @@ export function Configurator({
   const providers = settings.data?.providers ?? [];
   const counts: Record<Section, number | null> = { workflow: null, repos: reposBlocked ? null : repoDraft.length, general: null, access: null, advanced: null };
   const sectionDirty: Record<Section, boolean> = { workflow: dirty.workflow, repos: dirty.repos, general: dirty.general, access: false, advanced: advancedDirty };
+  const sectionEdited: Record<Section, boolean> = { workflow: edited.workflow, repos: edited.repos, general: edited.general, access: false, advanced: advancedDirty };
   /** The labels behind the "unsaved" dots, in the section list's order. */
   const dirtySections = SECTIONS.filter((s) => sectionDirty[s.id]).map((s) => s.label);
+  const editedSections = SECTIONS.filter((s) => sectionEdited[s.id]).map((s) => s.label);
   const loadErrors: { section: Section; title: string; error: string }[] = [
     ...(reposError !== null ? [{ section: "repos" as const, title: "Repositories", error: reposError }] : []),
     ...(workflowError !== null ? [{ section: "workflow" as const, title: "Workflows", error: workflowError }] : []),
@@ -735,7 +755,7 @@ export function Configurator({
   const ask = (kind: "discard" | "revert", opener: HTMLElement) => {
     confirmOpener.current = opener;
     // Revert names no sections: it only ever drops the Advanced JSON drafts.
-    const sections = kind === "discard" ? dirtySections : [];
+    const sections = kind === "discard" ? editedSections : [];
     const onScreen = SECTIONS.find((s) => s.id === section)?.label;
     setConfirming({ kind, sections, offScreen: sections.some((label) => label !== onScreen), open: true, confirmed: false });
   };
@@ -818,9 +838,10 @@ export function Configurator({
         {visualSection ? (
           // Inert, not unmounted, so the editors keep their place while the JSON draft is pending.
           <div ref={content} className={cn("flex flex-col gap-3", advancedDirty && "opacity-50")} inert={advancedDirty}>
-            {section === "workflow" && workflowBlocked ? <BlockedDocument title="Workflows" error={workflowError} locked={anyDirty} onOpenAdvanced={openAdvanced} /> : null}
+            {section === "workflow" && workflowBlocked ? <BlockedDocument title="Workflows" error={workflowError} locked={anyEdited} onOpenAdvanced={openAdvanced} /> : null}
+            {(section === "workflow" && !workflowBlocked) || (section === "repos" && !reposBlocked) ? <Problems tone="warning" items={conversionNote ? [conversionNote] : []} /> : null}
             {section === "workflow" && !workflowBlocked ? <WorkflowsEditor doc={workflowDraft} onChange={editWorkflow} usedBy={usedBy} onDelete={detachRepos} problems={workflowIssues} reveal={reveal ?? undefined} /> : null}
-            {section === "repos" && reposBlocked ? <BlockedDocument title="Repositories" error={reposError} locked={anyDirty} onOpenAdvanced={openAdvanced} /> : null}
+            {section === "repos" && reposBlocked ? <BlockedDocument title="Repositories" error={reposError} locked={anyEdited} onOpenAdvanced={openAdvanced} /> : null}
             {section === "repos" && !reposBlocked ? (
               <>
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -876,7 +897,7 @@ export function Configurator({
             draftWorkflow={advancedWorkflow}
             errors={advancedErrors}
             onChange={editAdvanced}
-            locked={visualDirty}
+            locked={visualEdited}
             saving={saving}
             onSave={() => void saveAdvanced()}
             onRevert={(opener) => ask("revert", opener)}
@@ -917,9 +938,11 @@ export function Configurator({
                   )
                 ) : null}
                 <span className="flex shrink-0 basis-full justify-between gap-1.5 sm:ml-auto sm:basis-auto sm:justify-end">
-                  <Button size="sm" variant="outline" disabled={saving} onClick={(e) => ask("discard", e.currentTarget)}>
-                    Discard
-                  </Button>
+                  {anyEdited ? (
+                    <Button size="sm" variant="outline" disabled={saving} onClick={(e) => ask("discard", e.currentTarget)}>
+                      Discard
+                    </Button>
+                  ) : <span />}
                   <Button size="sm" disabled={saving || blocking.length > 0 || advancedInvalid} onClick={() => void (advancedDirty ? saveAdvanced() : save())}>
                     <Icon name="Save" fallback="Circle" aria-hidden />
                     <span>{saving ? "Saving…" : <>Save<span className="hidden sm:inline"> changes</span></>}</span>

@@ -2,8 +2,9 @@
 // config schemas and the RPC contract's schemas) so the frontend bundle can use
 // it and tests can cover it.
 // The stored format stays the same JSON documents the server parses.
-import { isPlaceholderRepo, migrateLegacyRepo, parseGitHubRemote, repoConfigSchema, repoKey, reposDocumentSchema } from "./config";
+import { isPlaceholderRepo, legacyDelivery, legacyWorkflow, migrateLegacyRepo, parseGitHubRemote, repoConfigSchema, repoKey, reposDocumentSchema } from "./config";
 import type { RepoConfig } from "./config";
+import type { Workflow } from "./workflow";
 import { z } from "zod";
 import { generalSettingsSchema } from "../rpcContract";
 import type { GeneralSettings } from "../rpcContract";
@@ -24,8 +25,44 @@ function load<T>(raw: string, parse: (json: unknown) => { success: true; data: T
   return { ok: true, items: parsed.data };
 }
 
-/** Load every repo entry, placeholders included, with schema defaults filled in. */
-export function loadRepos(raw: string): LoadResult<RepoConfig> {
+/** Repo entries as the configurator edits them, with the workflows built for repositories from 0.4.2. */
+export type ReposLoad = { ok: true; items: RepoConfig[]; workflows: Workflow[] } | { ok: false; error: string };
+
+/**
+ * Load every repo entry, placeholders included, with schema defaults filled
+ * in. A repository from 0.4.2 points at a workflow built from its old keys,
+ * named as on the server: after the repository, inferred from its project in
+ * `projects` when owner/repo are blank (after the project when that has no
+ * GitHub remote). Those workflows are in `workflows`, to be saved with the
+ * repositories. Items keep their identity as stored.
+ */
+export function loadRepos(raw: string, projects: ProjectRef[] = []): ReposLoad {
+  const loaded = loadEntries(raw);
+  if (!loaded.ok) return loaded;
+  // The schema drops the old keys; read them from the raw entries (same order).
+  const entries = raw.trim() ? (JSON.parse(raw) as { repos?: unknown }).repos : undefined;
+  const taken = new Set<string>();
+  const workflows: Workflow[] = [];
+  const items: RepoConfig[] = [];
+  for (const [i, item] of loaded.items.entries()) {
+    if (isPlaceholderRepo(item)) {
+      items.push(item);
+      continue;
+    }
+    const { delivery, error } = legacyDelivery(Array.isArray(entries) ? entries[i] : undefined);
+    if (error) return { ok: false, error: `repos.${i}: ${error}` };
+    if (!delivery) {
+      items.push(item);
+      continue;
+    }
+    const workflow = legacyWorkflow(delivery, inferIdentity(item, projects), taken);
+    workflows.push(workflow);
+    items.push({ ...item, workflow: workflow.id });
+  }
+  return { ok: true, items, workflows };
+}
+
+function loadEntries(raw: string): LoadResult<RepoConfig> {
   return load(raw, (json) => {
     const r = reposDocumentSchema.safeParse(json);
     // owner/repo may be omitted (inferred from the project remote); edit them as "".
