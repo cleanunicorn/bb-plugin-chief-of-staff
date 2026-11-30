@@ -1,6 +1,6 @@
 // Chief of Staff — BB plugin frontend entry: dashboard nav panel + settings section.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { MouseEvent as ReactMouseEvent, ReactNode, RefObject } from "react";
+import type { MouseEvent as ReactMouseEvent, RefObject } from "react";
 import { UrlLink, definePluginApp, experimental_useRpcQuery, useBbNavigate, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import type { PluginRpcResult } from "@get-bb/plugin-sdk/app";
 import { rpcContract } from "./rpcContract";
@@ -29,7 +29,7 @@ import type { ConfigSection } from "@/components/cos/configRoute";
 import { useConfigDrafts } from "@/components/cos/configDrafts";
 import { QuestionSheet } from "@/components/cos/question";
 import { StepFlow, StepProgress } from "@/components/cos/stepFlow";
-import { StateMark, QueueIllustration } from "./components/cos/taskVisuals";
+import { StateMark } from "./components/cos/taskVisuals";
 import { attentionKind, matchesTaskFilter, recentTasks, splitThreadIds, taskLabel, usageNote, type ActivityTask, type TaskFilter } from "./components/cos/dashboardModel";
 import { NewTaskForm } from "@/components/cos/newTaskForm";
 import { PrStatePill, PullRequestList } from "@/components/cos/prState";
@@ -39,9 +39,9 @@ import { CARD_ATTRIBUTE, ENTRY_ATTRIBUTE, shortcutBlocked, useRovingCards } from
 import { useLiveRefresh } from "@/hooks/useLiveRefresh";
 import { useVisitBaseline } from "@/components/cos/lastVisit";
 import { CardSkeleton, LoadingRegion, Skeleton } from "@/components/cos/skeleton";
+import { useNow, errorText, ErrorLine, QueryErrors, Empty, type RosterEntry } from "@/components/cos/dashboardShared";
 
 type Contract = typeof rpcContract;
-type RosterEntry = PluginRpcResult<Contract["cos_roster"]>["entries"][number];
 type IntakeResult = PluginRpcResult<Contract["cos_intake_now"]>["results"][number];
 type UsageStats = PluginRpcResult<Contract["cos_stats"]>["usage"];
 
@@ -55,51 +55,6 @@ const TABS = [
 type Tab = (typeof TABS)[number]["id"];
 
 const WINDOW_DAYS = 14;
-
-function useNow(intervalMs = 30_000): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), intervalMs);
-    return () => clearInterval(t);
-  }, [intervalMs]);
-  return now;
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-function ErrorLine({ error }: { error: { message: string } | string | null }) {
-  if (!error) return null;
-  return (
-    <p className="flex items-start gap-2 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground">
-      <Icon name="CircleX" fallback="Circle" className="mt-0.5 size-4 shrink-0" style={{ color: STATUS.critical }} aria-hidden />
-      {typeof error === "string" ? error : error.message}
-    </p>
-  );
-}
-
-type QueryError = { message: string } | string | null | undefined;
-
-/** One line per distinct message, so two queries failing the same way do not repeat it. */
-function QueryErrors({ errors }: { errors: readonly QueryError[] }) {
-  const messages = new Set<string>();
-  for (const e of errors) {
-    const message = typeof e === "string" ? e : e?.message;
-    if (message) messages.add(message);
-  }
-  return <>{Array.from(messages, (message) => <ErrorLine key={message} error={message} />)}</>;
-}
-
-function Empty({ icon, title, children, illustration = false }: { icon: string; title: string; children?: ReactNode; illustration?: boolean }) {
-  return (
-    <div className="flex flex-col items-center gap-1.5 rounded-lg border border-dashed border-border px-4 py-8 text-center">
-      {illustration ? <QueueIllustration /> : <Icon name={icon} fallback="Circle" className="size-6 text-muted-foreground" aria-hidden />}
-      <p className="text-sm font-medium text-foreground">{title}</p>
-      {children ? <p className="max-w-md text-xs text-muted-foreground">{children}</p> : null}
-    </div>
-  );
-}
 
 // ---------- status helpers ----------
 
