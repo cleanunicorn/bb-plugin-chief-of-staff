@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { parseRepos, type RepoConfig } from "../src/config";
 import { workflowForRepo } from "../src/context";
 import { stepForStage } from "../src/roster";
-import { DEFAULT_INSTRUCTIONS, parseWorkflows, type Workflow } from "../src/workflow";
+import { DEFAULT_INSTRUCTIONS, addWorkflows, parseWorkflows, type Workflow } from "../src/workflow";
 
 /** The repo `acme/app` from a repos document, and the workflow it runs. */
 function load(entry: Record<string, unknown>, workflowSetting = ""): { repo: RepoConfig; workflow: Workflow } {
@@ -15,7 +15,7 @@ function load(entry: Record<string, unknown>, workflowSetting = ""): { repo: Rep
   const workflows = parseWorkflows(workflowSetting);
   if (!workflows.ok) throw new Error(workflows.error);
   const repo = repos.value[0]!;
-  return { repo, workflow: workflowForRepo({ workflows: workflows.value, legacyStages: workflows.legacy }, repo) };
+  return { repo, workflow: workflowForRepo({ workflows: addWorkflows(workflows.value, repos.workflows) }, repo) };
 }
 
 const plan = { id: "plan", name: "Plan", type: "agent", instructions: DEFAULT_INSTRUCTIONS.plan, next: ["build"], writes: false, agents: 1, approval: true, verdict: false, maxRounds: 2, chooses: [] };
@@ -88,7 +88,7 @@ describe("a 0.4.2 repos document", () => {
       if (!repos.ok) throw new Error(repos.error);
       const workflows = parseWorkflows("");
       if (!workflows.ok) throw new Error(workflows.error);
-      const workflow = workflowForRepo({ workflows: workflows.value, legacyStages: workflows.legacy }, repos.value[0]!);
+      const workflow = workflowForRepo({ workflows: addWorkflows(workflows.value, repos.workflows) }, repos.value[0]!);
       return [workflow.id, workflow.name];
     };
     expect(idOf({ owner: "Acme_Corp", repo: "My.App" })).toEqual(["repo-acme_corp-my-app", "Acme_Corp/My.App (converted)"]);

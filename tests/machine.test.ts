@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_POLICY, ENGINE_ERROR_PREFIX, MARKED_DONE, MARKED_FAILED, MAX_RATE_LIMIT_DEFERRALS, limitedNode, initialNodes, transition, type Effect, type MachineEvent, type StepReport } from "../src/machine";
 import { compactNodes, type WorkItem } from "../src/state";
-import { DEFAULT_MODEL_INSTRUCTIONS, DEFAULT_WORKFLOW, agentWork, blankStep, isAuthoredAgent, isWriter, fromStages, modelMode, normalizeWorkflow, parseWorkflows, resolveAgent, settingsFor, validateWorkflow, workflowSchema, type AgentStep, type ModelStep, type Workflow } from "../src/workflow";
+import { DEFAULT_MODEL_INSTRUCTIONS, DEFAULT_WORKFLOW, agentWork, blankStep, isAuthoredAgent, isWriter, fromLegacyRepo, modelMode, normalizeWorkflow, parseWorkflows, resolveAgent, settingsFor, validateWorkflow, workflowSchema, type AgentStep, type ModelStep, type Workflow } from "../src/workflow";
 import { parseTextReport } from "../src/report";
 import { nudgePrompt, pipelineLine, stepPrompt } from "../src/prompts";
 import { stepForStage } from "../src/roster";
@@ -85,15 +85,24 @@ describe("workflow definition", () => {
     expect(validateWorkflow(many).join(" ")).toMatch(/only read-only steps can run several agents/);
   });
 
-  it("converts the stage config from before custom workflows", () => {
-    const converted = fromStages({ plan: { requireApproval: false }, verify: { command: "npm test", maxAttempts: 3 }, review: { enabled: false }, ship: { action: "merge" } });
-    expect(converted.steps.map((s) => s.id)).toEqual(["plan", "build", "verify", "ship"]);
-    expect(converted.steps[0]).toMatchObject({ type: "agent", approval: false, next: ["build"] });
-    expect(converted.steps[2]).toMatchObject({ type: "check", command: "npm test", onFail: "build", maxAttempts: 3 });
-    expect(converted.steps[3]).toMatchObject({ type: "ship", action: "merge" });
+  it("builds the workflow a 0.4.2 repository runs", () => {
+    const converted = fromLegacyRepo({ checkCommand: " npm test ", requireApproval: false }, "repo-acme-app", "acme/app (converted)");
+    expect(converted).toMatchObject({ id: "repo-acme-app", name: "acme/app (converted)" });
+    expect(converted.steps.map((s) => s.id)).toEqual(["plan", "build", "verify", "review", "ship"]);
+    expect(converted.steps[2]).toMatchObject({ type: "check", command: "npm test", onFail: "build", maxAttempts: 2, next: ["review"] });
+    expect(converted.steps[4]).toMatchObject({ type: "ship", action: "pr", watchCi: false, requireApproval: false });
     expect(validateWorkflow(converted)).toEqual([]);
+    const bare = fromLegacyRepo({}, "repo-x", "x");
+    expect(bare.steps.map((s) => s.id)).toEqual(["plan", "build", "review", "ship"]);
+    expect(bare.steps[3]).toMatchObject({ requireApproval: true });
+    expect(validateWorkflow(bare)).toEqual([]);
+    expect(fromLegacyRepo({}, "repo-x", "n".repeat(120)).name).toHaveLength(80);
+  });
+
+  it("rejects the stage setting from before custom workflows, saying what to use", () => {
     const parsed = parseWorkflows(JSON.stringify({ workflow: { review: { enabled: false } } }));
-    expect(parsed.ok && parsed.value.workflows[0]!.steps.map((s) => s.id)).toEqual(["plan", "build", "ship"]);
+    expect(parsed.ok).toBe(false);
+    expect(!parsed.ok && parsed.error).toMatch(/old stage format.*workflows document/);
     expect(parseWorkflows("").ok).toBe(true);
     expect(parseWorkflows(JSON.stringify({ workflows: [loop()], default: "t" })).ok).toBe(false);
   });

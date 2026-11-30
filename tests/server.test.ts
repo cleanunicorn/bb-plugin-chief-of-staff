@@ -8,6 +8,7 @@ import { DEFAULT_INSTRUCTIONS, DEFAULT_WORKFLOW } from "../src/workflow";
 import { settleJobs } from "../src/delivery";
 import { initialNodes } from "../src/machine";
 import { SETTLED_IDLE_MS } from "../src/sync";
+import { settingDescriptors } from "../src/settings";
 
 /** Make the engine throw on the next event of this type (a bug in handling it). */
 const engine = vi.hoisted(() => ({ failNext: null as string | null }));
@@ -3242,11 +3243,27 @@ describe("chief-of-staff server", () => {
     expect(prompt).toContain("5 of the latest 100 comments were left out");
   });
 
-  it("validates and stores the workflow from the configurator", async () => {
-    await expect(host.harness.behavior.callRpc("cos_set_config", { workflow: JSON.stringify({ workflow: { ship: { action: "deploy" } } }) })).rejects.toThrow(/workflow/);
-    await host.harness.behavior.callRpc("cos_set_config", { workflow: JSON.stringify({ workflow: { review: { mode: "self", instructions: "Check a11y" } } }) });
+  it("validates and stores the workflow from the configurator, rejecting the old stage format", async () => {
+    await expect(host.harness.behavior.callRpc("cos_set_config", { workflow: JSON.stringify({ workflow: { review: { mode: "self", instructions: "Check a11y" } } }) })).rejects.toThrow(/workflow: .*old stage format.*workflows document/);
+    const doc = flowDoc({ review: true });
+    await host.harness.behavior.callRpc("cos_set_config", { workflow: doc });
     const config = (await host.harness.behavior.callRpc("cos_get_config", null)) as { workflow: string };
-    expect(JSON.parse(config.workflow).workflow.review).toEqual({ mode: "self", instructions: "Check a11y" });
+    expect(JSON.parse(config.workflow)).toEqual(JSON.parse(doc));
+  });
+
+  it("runs the default workflow, with a config error, while the setting still holds the old stage format", async () => {
+    // Saving it is rejected now; an install stored it before, and stored settings are read unvalidated.
+    const validator = settingDescriptors.workflow.experimental_schema["~standard"];
+    const accept = vi.spyOn(validator, "validate").mockImplementation((value: unknown) => ({ value: value as string }));
+    try {
+      await host.harness.behavior.setSettings({ workflow: JSON.stringify({ workflow: { plan: { enabled: false }, review: { enabled: false } } }) });
+    } finally {
+      accept.mockRestore();
+    }
+    const overview = (await host.harness.behavior.callRpc("cos_overview", null)) as { errors: string[] };
+    expect(overview.errors).toEqual([expect.stringMatching(/^workflow: .*old stage format.*workflows document/)]);
+    await host.harness.behavior.callRpc("cos_intake_now", {});
+    expect(await roster()).toMatchObject({ current: ["Plan"] });
   });
 
 });

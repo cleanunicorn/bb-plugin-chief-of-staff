@@ -642,65 +642,55 @@ export function workflowProblems(doc: WorkflowsDocument): WorkflowProblem[] {
   return out;
 }
 
-// ---------- the stage config from before custom workflows ----------
+// ---------- repositories from 0.4.2 ----------
 
-const legacyStages = z.object({
-  plan: z.object({ enabled: z.boolean(), instructions: z.string(), requireApproval: z.boolean() }).partial().optional(),
-  build: z.object({ instructions: z.string() }).partial().optional(),
-  verify: z.object({ enabled: z.boolean(), instructions: z.string(), command: z.string(), timeoutMinutes: z.number(), maxAttempts: z.number() }).partial().optional(),
-  review: z.object({ enabled: z.boolean(), instructions: z.string(), mode: z.string(), maxRounds: z.number() }).partial().optional(),
-  ship: z.object({ enabled: z.boolean(), instructions: z.string(), action: z.enum(["push", "pr", "merge"]), draft: z.boolean(), maxCiFixes: z.number(), requireApproval: z.boolean() }).partial().optional(),
-});
-export type LegacyStages = z.output<typeof legacyStages>;
-export const legacyStagesSchema = legacyStages;
+/** What a repository from 0.4.2 said about delivery (see `legacyDelivery` in config.ts). */
+export type LegacyDelivery = { checkCommand?: string; requireApproval?: boolean };
 
-const join = (...parts: (string | undefined)[]) => parts.filter((p) => p && p.trim()).join("\n\n");
-
-/** Turn the fixed-stage config into an equivalent workflow. */
-export function fromStages(stages: LegacyStages, id = "default", name = "Plan, build, verify, review, ship"): Workflow {
-  const steps: Record<string, unknown>[] = [];
-  const on = (s: { enabled?: boolean } | undefined) => s?.enabled !== false;
-  if (on(stages.plan)) steps.push({ id: "plan", name: "Plan", type: "agent", instructions: join(DEFAULT_INSTRUCTIONS.plan, stages.plan?.instructions), approval: stages.plan?.requireApproval !== false });
-  steps.push({ id: "build", name: "Build", type: "agent", writes: true, instructions: join(DEFAULT_INSTRUCTIONS.build, stages.build?.instructions) });
-  if (on(stages.verify) && stages.verify?.command?.trim()) {
-    steps.push({ id: "verify", name: "Verify", type: "check", command: stages.verify.command.trim(), timeoutMinutes: clamp(stages.verify.timeoutMinutes ?? 30, 1, 240), onFail: "build", maxAttempts: clamp(stages.verify.maxAttempts ?? 2, 0, 10) });
-  }
-  if (on(stages.verify) && stages.verify?.instructions?.trim()) {
-    steps.push({ id: "verify-agent", name: "Verify by hand", type: "agent", verdict: true, onFail: "build", instructions: join(DEFAULT_INSTRUCTIONS.verify, stages.verify.instructions), maxRounds: clamp(stages.verify.maxAttempts ?? 2, 0, 10) });
-  }
-  if (on(stages.review)) steps.push({ id: "review", name: "Review", type: "agent", verdict: true, onFail: "build", instructions: join(DEFAULT_INSTRUCTIONS.review, stages.review?.instructions), maxRounds: clamp(stages.review?.maxRounds ?? 2, 0, 10) });
-  if (on(stages.ship)) {
-    steps.push({ id: "ship", name: "Ship", type: "ship", action: stages.ship?.action ?? "pr", draft: stages.ship?.draft ?? false, requireApproval: stages.ship?.requireApproval ?? true, onFail: "build", maxAttempts: clamp(stages.ship?.maxCiFixes ?? 2, 0, 10) });
-  }
+/**
+ * The workflow a repository from 0.4.2 runs: Plan → Build → Verify (its check
+ * command, when set) → Review → Ship (a pull request, with the merge approval
+ * as it set it). This is what its settings ran before workflows were stored,
+ * so tasks deliver as they did: the ship step does not watch CI, and a
+ * customised default workflow is not used.
+ */
+export function fromLegacyRepo(legacy: LegacyDelivery, id: string, name: string): Workflow {
+  const command = legacy.checkCommand?.trim();
+  const steps: Record<string, unknown>[] = [
+    { id: "plan", name: "Plan", type: "agent", instructions: DEFAULT_INSTRUCTIONS.plan, approval: true },
+    { id: "build", name: "Build", type: "agent", writes: true, instructions: DEFAULT_INSTRUCTIONS.build },
+    ...(command ? [{ id: "verify", name: "Verify", type: "check", command, timeoutMinutes: 30, onFail: "build", maxAttempts: 2 }] : []),
+    { id: "review", name: "Review", type: "agent", verdict: true, onFail: "build", instructions: DEFAULT_INSTRUCTIONS.review, maxRounds: 2 },
+    { id: "ship", name: "Ship", type: "ship", action: "pr", draft: false, requireApproval: legacy.requireApproval ?? true, onFail: "build", maxAttempts: 2 },
+  ];
   steps.forEach((s, i) => {
     if (steps[i + 1]) s.next = [steps[i + 1]!.id as string];
   });
-  return workflowSchema.parse({ id, name, steps });
+  return workflowSchema.parse({ id, name: name.slice(0, 80), steps });
 }
 
-/** Merge a repo's stage overrides over the global stage config, field by field. */
-export function mergeStages(global: LegacyStages, override: LegacyStages): LegacyStages {
-  const out: Record<string, unknown> = { ...global };
-  for (const [k, v] of Object.entries(override)) out[k] = { ...((global as Record<string, object | undefined>)[k] ?? {}), ...(v ?? {}) };
-  return out as LegacyStages;
-}
-
-function clamp(n: number, lo: number, hi: number): number {
-  return Math.min(hi, Math.max(lo, Math.round(n)));
+/** The document with `extra` workflows added; one the document already has (by id) keeps the document's. */
+export function addWorkflows(doc: WorkflowsDocument, extra: readonly Workflow[]): WorkflowsDocument {
+  const missing = extra.filter((w) => !doc.workflows.some((d) => d.id === w.id));
+  return missing.length ? { ...doc, workflows: [...doc.workflows, ...missing] } : doc;
 }
 
 // ---------- the setting ----------
 
-export type ParsedWorkflows = { ok: true; value: WorkflowsDocument; legacy: LegacyStages | null; warnings: string[] } | { ok: false; error: string };
+export type ParsedWorkflows = { ok: true; value: WorkflowsDocument; warnings: string[] } | { ok: false; error: string };
+
+/** Why the stage setting from before custom workflows (`{"workflow": {...}}`) is rejected. */
+export const OLD_STAGE_FORMAT =
+  'the old stage format ({"workflow": {"plan": ..., "ship": ...}}) is no longer read; use a workflows document ({"workflows": [...], "default": "<id>"}), e.g. by saving Configure → Workflows';
 
 /**
- * Parse the `workflow` setting. Accepts the current document
- * (`{workflows:[...], default}`), the stage config from before custom
- * workflows (`{workflow:{plan,build,...}}`, converted), or empty (defaults).
+ * Parse the `workflow` setting: the workflows document
+ * (`{workflows:[...], default}`), or empty (the default workflows). The stage
+ * config from before custom workflows (`{workflow:{plan,build,...}}`) is an error.
  */
 export function parseWorkflows(raw: string): ParsedWorkflows {
   const text = raw.trim();
-  if (!text) return { ok: true, value: DEFAULT_DOCUMENT, legacy: null, warnings: [] };
+  if (!text) return { ok: true, value: DEFAULT_DOCUMENT, warnings: [] };
   let json: unknown;
   try {
     json = JSON.parse(text);
@@ -708,16 +698,12 @@ export function parseWorkflows(raw: string): ParsedWorkflows {
     return { ok: false, error: `invalid JSON: ${error instanceof Error ? error.message : String(error)}` };
   }
   const obj = (json ?? {}) as Record<string, unknown>;
-  if (!("workflows" in obj) && "workflow" in obj) {
-    const legacy = legacyStages.safeParse(obj.workflow ?? {});
-    if (!legacy.success) return { ok: false, error: issues(legacy.error) };
-    return { ok: true, value: { workflows: [fromStages(legacy.data)], default: "default" }, legacy: legacy.data, warnings: ["workflow setting uses the old stage format; it was converted"] };
-  }
+  if (typeof obj === "object" && !("workflows" in obj) && "workflow" in obj) return { ok: false, error: OLD_STAGE_FORMAT };
   const parsed = workflowsDocumentSchema.safeParse(json);
   if (!parsed.success) return { ok: false, error: issues(parsed.error) };
   const problems = validateDocument(parsed.data);
   if (problems.length) return { ok: false, error: problems.join("; ") };
-  return { ok: true, value: { ...parsed.data, workflows: parsed.data.workflows.map(withModelModes) }, legacy: null, warnings: [] };
+  return { ok: true, value: { ...parsed.data, workflows: parsed.data.workflows.map(withModelModes) }, warnings: [] };
 }
 
 /**

@@ -91,7 +91,8 @@ describe("configModel", () => {
   it("loads legacy entries with their old keys folded in", () => {
     const loaded = loadRepos(JSON.stringify({ repos: [{ projectId: "p", checkCommand: "make test", allow: { intake: false } }] }));
     if (!loaded.ok) throw new Error(loaded.error);
-    expect(loaded.items[0]).toMatchObject({ intake: false, workflow: { verify: { command: "make test" } } });
+    expect(loaded.items[0]).toMatchObject({ intake: false });
+    expect(loaded.items[0]!.workflow).toBeUndefined();
   });
 
   it("validates missing identity, duplicates and project", () => {
@@ -192,8 +193,7 @@ describe("detachWorkflow", () => {
   const repo = (owner: string, workflow?: RepoConfig["workflow"]) => ({ ...blankRepo("proj"), owner, repo: "app", ...(workflow !== undefined ? { workflow } : {}) });
 
   it("clears only repositories set to the deleted workflow", () => {
-    const legacy = { review: { enabled: false } } as RepoConfig["workflow"];
-    const repos = [repo("a", "gone"), repo("b", "other"), repo("c"), repo("d", legacy)];
+    const repos = [repo("a", "gone"), repo("b", "other"), repo("c")];
     const { repos: next, detached } = detachWorkflow(repos, "gone");
     expect(next[0]!.workflow).toBeUndefined();
     expect(next.slice(1)).toEqual(repos.slice(1));
