@@ -4,8 +4,9 @@
 
 ```sh
 npm ci
-npm run check      # lint + typecheck + tests, same as CI
+npm run check      # lint + typecheck + unused exports + tests, same as CI
 npm run lint       # ESLint on its own (unused imports and variables are errors)
+npm run knip       # knip on its own (unused exports, files and dependencies)
 npm run build      # needs the bb CLI on your PATH (bb plugin build)
 npm run build:ci   # same build through npx, with the bb CLI version CI uses
 ```
@@ -21,7 +22,7 @@ the `build:ci` script in `package.json`; bump it there.
 - Add an entry under `## Unreleased` in `CHANGELOG.md` describing the
   user-visible effect. For changes with none (CI, tests, internal docs), apply
   the `skip-changelog` label.
-- CI must be green: lint, typecheck, tests and the plugin build.
+- CI must be green: lint, typecheck, unused exports, tests and the plugin build.
 - Database migrations are append-only. Never reorder or edit a shipped one;
   existing installs validate their recorded hashes.
 
@@ -41,7 +42,7 @@ By contributing, you agree that your contributions are accepted under the
 4. Tag the merge commit and push the tag:
    `git tag vX.Y.Z && git push origin vX.Y.Z`.
 
-The release workflow re-runs lint, typecheck and tests, builds the plugin,
-verifies the tag, the `package.json` version and the changelog section agree
-(`scripts/release-notes.mjs`), and publishes a GitHub release using that
-changelog section as notes. Versions follow semver.
+The release workflow re-runs lint, typecheck, the unused-export check and
+tests, builds the plugin, verifies the tag, the `package.json` version and the
+changelog section agree (`scripts/release-notes.mjs`), and publishes a GitHub
+release using that changelog section as notes. Versions follow semver.

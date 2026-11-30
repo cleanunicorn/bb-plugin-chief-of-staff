@@ -855,7 +855,7 @@ On completion, Chief of Staff archives children before their parent when automat
 ## Development
 
 ```sh
-npm run check       # lint + typecheck + tests, same as CI
+npm run check       # lint + typecheck + unused exports + tests, same as CI
 npm test            # vitest: workflow engine and validation, stats, UI components, fake plugin host e2e
 bb plugin dev       # build + install + reload on change
 ```
