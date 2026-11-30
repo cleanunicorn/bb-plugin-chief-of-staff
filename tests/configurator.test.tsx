@@ -1305,14 +1305,38 @@ describe("repositories from 0.4.2", () => {
     expect(unsavedSections()).toEqual([]);
   });
 
-  it("does not save a converted repository while the workflows do not load", async () => {
-    mocks.config = { repos: JSON.stringify({ repos: [legacy] }), workflow: JSON.stringify({ workflow: { plan: { enabled: false } } }) };
+  it("offers no Discard for the conversion alone, and leaves Advanced JSON editable", async () => {
+    mocks.config.repos = JSON.stringify({ repos: [legacy] });
     await mount(<Configurator initialSection="repos" />);
-    expect(text()).not.toContain(NOTE);
+    expect(hasButton("Discard")).toBe(false);
+    expect(button("Save changes").disabled).toBe(false);
+    await click(sectionButton("Advanced JSON"));
+    expect(text()).not.toContain("You have unsaved visual changes");
+    expect((field("Repositories") as HTMLTextAreaElement).disabled).toBe(false);
+    expect((field("Repositories") as HTMLTextAreaElement).value).toContain("checkCommand");
+
+    // An edit can be discarded; the conversion stays to be saved.
+    await click(sectionButton("General"));
+    await setValue(field(MAX_TASKS), "5");
+    await confirmDiscard();
+    expect(number(MAX_TASKS)).toBe("8");
+    expect(unsavedSections()).toEqual(["Workflows", "Repositories1"]);
+    expect(mocks.call).not.toHaveBeenCalled();
+  });
+
+  it("does not save an edited converted repository while the workflows do not load, but saves other settings", async () => {
+    mocks.config = { repos: JSON.stringify({ repos: [legacy] }), workflow: JSON.stringify({ workflow: { plan: { enabled: false } } }) };
+    await mount(<Configurator initialSection="general" />);
     expect(unsavedSections()).toEqual([]);
+    await setValue(field(MAX_TASKS), "5");
+    expect(button("Save changes").disabled).toBe(false);
+    await click(button("Save changes"));
+    expect(mocks.call).toHaveBeenCalledExactlyOnceWith("cos_set_settings", { maxConcurrentTotal: 5 });
+
+    await click(sectionButton("Repositories"));
     await click(container.querySelector("article button[aria-expanded]")!);
-    expect(text()).toContain("its workflow, built from its 0.4.2 settings, is saved with the workflows, which do not load: repair them in Advanced JSON first");
     await setValue(field("Max concurrent tasks"), "3");
+    expect(text()).toContain("its workflow, built from its 0.4.2 settings, is saved with the workflows, which do not load: repair them in Advanced JSON first");
     expect(button("Save changes").disabled).toBe(true);
   });
 });

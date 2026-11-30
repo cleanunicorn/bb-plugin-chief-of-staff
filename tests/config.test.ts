@@ -87,6 +87,12 @@ describe("config parsing", () => {
     expect(other.warnings).toEqual([expect.stringMatching(/acme\/app.*review\.enabled.*ignored/)]);
   });
 
+  it("rejects a check command its workflow cannot hold", () => {
+    expect(parseRepos(JSON.stringify({ repos: [{ owner: "acme", repo: "app", projectId: "proj_1", checkCommand: "x".repeat(2001) }] }))).toEqual({ ok: false, error: "repos.0: the check command is longer than 2000 characters" });
+    // Also before its repository is known.
+    expect(parseRepos(JSON.stringify({ repos: [{ projectId: "proj_1", workflow: { verify: { command: "x".repeat(2001) } } }] })).ok).toBe(false);
+  });
+
   it("gives repositories whose names slug alike workflows of their own", () => {
     const entry = (owner: string) => ({ owner, repo: "app", projectId: "proj_1", checkCommand: `test ${owner}` });
     const result = parseRepos(JSON.stringify({ repos: [entry("acme.x"), entry("acme_x"), entry("acme-x")] }));

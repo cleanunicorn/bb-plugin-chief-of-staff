@@ -41,13 +41,22 @@ export function loadRepos(raw: string): ReposLoad {
   const entries = raw.trim() ? (JSON.parse(raw) as { repos?: unknown }).repos : undefined;
   const taken = new Set<string>();
   const workflows: Workflow[] = [];
-  const items = loaded.items.map((item, i) => {
-    const { delivery } = legacyDelivery(Array.isArray(entries) ? entries[i] : undefined);
-    if (!delivery || isPlaceholderRepo(item)) return item;
+  const items: RepoConfig[] = [];
+  for (const [i, item] of loaded.items.entries()) {
+    if (isPlaceholderRepo(item)) {
+      items.push(item);
+      continue;
+    }
+    const { delivery, error } = legacyDelivery(Array.isArray(entries) ? entries[i] : undefined);
+    if (error) return { ok: false, error: `repos.${i}: ${error}` };
+    if (!delivery) {
+      items.push(item);
+      continue;
+    }
     const workflow = legacyWorkflow(delivery, item, taken);
     workflows.push(workflow);
-    return { ...item, workflow: workflow.id };
-  });
+    items.push({ ...item, workflow: workflow.id });
+  }
   return { ok: true, items, workflows };
 }
 

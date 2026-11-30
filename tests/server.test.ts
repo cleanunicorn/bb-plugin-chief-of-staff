@@ -2623,6 +2623,38 @@ describe("chief-of-staff server", () => {
     expect(byIssue(32)).toMatchObject({ detail: "waiting_on_human", waitingKind: "question", waitingReason: "Build: Question: which DB?" });
   });
 
+  it("runs a 0.4.2 repository on the workflow built from its old keys, and adopts its tasks onto it", async () => {
+    const legacyRepos = JSON.stringify({ repos: [{ owner: "acme", repo: "app", projectId: "proj_1", issueFilter: { labels: ["agent-ready"] }, checkCommand: "npm test", mergeFilter: { requireApproval: false }, allow: { intake: false, openPr: true } }] });
+    await host.harness.behavior.setSettings({ repos: legacyRepos, workflow: "" });
+    const overview = (await host.harness.behavior.callRpc("cos_overview", null)) as { warnings: string[]; errors: string[] };
+    expect(overview.errors).toEqual([]);
+    expect(overview.warnings).toContainEqual(expect.stringMatching(/acme\/app runs workflow "repo-acme-app".*save/));
+    // allow.intake: false still pauses intake.
+    await host.harness.behavior.callRpc("cos_intake_now", {});
+    expect(host.harness.inspection.sdk.callsTo("threads.spawn")).toHaveLength(0);
+
+    const db = host.bb.storage.database();
+    const at = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO work_items (id, repo, issue_number, issue_title, thread_id, environment_id, branch, pr_number, pr_url, status, source, created_at, updated_at, stage, waiting_kind, waiting_reason)
+       VALUES ('old-verify', 'acme/app', 30, 'Old task', 'thr_1', 'env_1', 'cos/old', NULL, NULL, 'cos', 'intake', @at, @at, 'verify', NULL, NULL)`,
+    ).run({ at });
+    host = await host.harness.lifecycle.reload(plugin);
+    await host.harness.behavior.runService("cos-reconcile").done;
+    await settleJobs();
+    const all = ((await host.harness.behavior.callRpc("cos_roster", { includeDone: true })) as { entries: (Entry & { issueNumber: number; workflowName: string; steps: { id: string; status: string }[] })[] }).entries;
+    const adopted = all.find((e) => e.issueNumber === 30)!;
+    expect(adopted.workflowName).toBe("acme/app (converted)");
+    expect(adopted.steps.map((st) => st.id)).toEqual(["plan", "build", "verify", "review", "ship"]);
+    expect(adopted.steps.find((st) => st.id === "build")!.status).toBe("done");
+    // Its check command ran, and the reviewer comes next.
+    expect(ranChecks()).toBe(1);
+    expect(adopted).toMatchObject({ current: ["Review"] });
+
+    const started = (await host.harness.behavior.callRpc("cos_start_task", { repo: "acme/app", title: "Improve login", body: "Explain errors" })) as { workflow: string };
+    expect(started.workflow).toBe("acme/app (converted)");
+  });
+
   describe("provider usage limits (the Claude or Codex 5-hour window)", () => {
     const START = Date.parse("2026-11-06T10:00:00Z");
     const RESET = Date.parse("2026-11-06T12:30:00Z");

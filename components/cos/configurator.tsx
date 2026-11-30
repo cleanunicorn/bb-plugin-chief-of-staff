@@ -525,14 +525,17 @@ export function Configurator({
   const repoDraft = useMemo(() => repos ?? (loadedRepos?.ok ? loadedRepos.items.map((r) => repoKeys.carry(r, inferIdentity(r, projects))) : []), [repos, loadedRepos, projects, repoKeys]);
   const generalDraft = loadedGeneral ? { ...loadedGeneral, ...general } : null;
   const generalChanges = useMemo(() => general ?? {}, [general]);
-  const dirty = { repos: !reposBlocked && (repos !== null || converted.length > 0), general: general !== null, workflow: !workflowBlocked && (workflow !== null || converted.length > 0) };
-  // The workflows built for 0.4.2 repositories are saved with the workflow document; while it does not load, a
-  // repository pointing at one cannot be saved, or it would run the default.
-  const unsavable = useMemo(() => new Set(workflowBlocked && loadedRepos?.ok ? loadedRepos.workflows.map((w) => w.id) : []), [workflowBlocked, loadedRepos]);
+  const edited = { repos: !reposBlocked && repos !== null, general: general !== null, workflow: !workflowBlocked && workflow !== null };
+  // A conversion is unsaved but is no edit: Discard cannot drop it (every load makes it again), and it locks nothing.
+  const dirty = { repos: edited.repos || converted.length > 0, general: edited.general, workflow: edited.workflow || converted.length > 0 };
+  // The workflows built for 0.4.2 repositories are saved with the workflow document; while it does not load, an
+  // edited repository pointing at one cannot be saved, or it would run the default.
+  const unsavable = useMemo(() => new Set(workflowBlocked && repos !== null && loadedRepos?.ok ? loadedRepos.workflows.map((w) => w.id) : []), [workflowBlocked, repos, loadedRepos]);
   const conversionNote = converted.length
     ? `Converted from 0.4.2 settings: ${converted.map((w) => `“${w.name}”`).join(", ")} ${converted.length === 1 ? "is a workflow" : "are workflows"} built from the repository's check command and merge approval. Save to store ${converted.length === 1 ? "it" : "them"}.`
     : null;
   const visualDirty = dirty.repos || dirty.general || dirty.workflow;
+  const visualEdited = edited.repos || edited.general || edited.workflow;
   const advancedDirty = advancedRepos !== null || advancedWorkflow !== null;
   // An edited JSON document is checked with the parsers the server uses (its repositories check is stricter
   // still), so what is flagged here is what a save would be refused for.
@@ -544,6 +547,7 @@ export function Configurator({
   const advancedInvalid = advancedErrors.repos !== null || advancedErrors.workflow !== null;
   // The two editors lock each other, so at most one kind of draft is pending and Save has one meaning.
   const anyDirty = visualDirty || advancedDirty;
+  const anyEdited = visualEdited || advancedDirty;
   // A draft made before its document broke must not come back over the repaired one.
   useEffect(() => {
     if (reposBlocked) setRepos(null);
@@ -619,7 +623,7 @@ export function Configurator({
     }
   };
   useRealtime("cos-changed", () => {
-    if (!anyDirty) void refetchAll();
+    if (!anyEdited) void refetchAll();
   });
 
   // Editor setters: an edit replaces the last save's status line.
@@ -734,6 +738,7 @@ export function Configurator({
   const sectionDirty: Record<Section, boolean> = { workflow: dirty.workflow, repos: dirty.repos, general: dirty.general, access: false, advanced: advancedDirty };
   /** The labels behind the "unsaved" dots, in the section list's order. */
   const dirtySections = SECTIONS.filter((s) => sectionDirty[s.id]).map((s) => s.label);
+  const editedSections = SECTIONS.filter((s) => ({ workflow: edited.workflow, repos: edited.repos, general: edited.general, access: false, advanced: advancedDirty })[s.id]).map((s) => s.label);
   const loadErrors: { section: Section; title: string; error: string }[] = [
     ...(reposError !== null ? [{ section: "repos" as const, title: "Repositories", error: reposError }] : []),
     ...(workflowError !== null ? [{ section: "workflow" as const, title: "Workflows", error: workflowError }] : []),
@@ -746,7 +751,7 @@ export function Configurator({
   const ask = (kind: "discard" | "revert", opener: HTMLElement) => {
     confirmOpener.current = opener;
     // Revert names no sections: it only ever drops the Advanced JSON drafts.
-    const sections = kind === "discard" ? dirtySections : [];
+    const sections = kind === "discard" ? editedSections : [];
     const onScreen = SECTIONS.find((s) => s.id === section)?.label;
     setConfirming({ kind, sections, offScreen: sections.some((label) => label !== onScreen), open: true, confirmed: false });
   };
@@ -829,10 +834,10 @@ export function Configurator({
         {visualSection ? (
           // Inert, not unmounted, so the editors keep their place while the JSON draft is pending.
           <div ref={content} className={cn("flex flex-col gap-3", advancedDirty && "opacity-50")} inert={advancedDirty}>
-            {section === "workflow" && workflowBlocked ? <BlockedDocument title="Workflows" error={workflowError} locked={anyDirty} onOpenAdvanced={openAdvanced} /> : null}
+            {section === "workflow" && workflowBlocked ? <BlockedDocument title="Workflows" error={workflowError} locked={anyEdited} onOpenAdvanced={openAdvanced} /> : null}
             {(section === "workflow" && !workflowBlocked) || (section === "repos" && !reposBlocked) ? <Problems tone="warning" items={conversionNote ? [conversionNote] : []} /> : null}
             {section === "workflow" && !workflowBlocked ? <WorkflowsEditor doc={workflowDraft} onChange={editWorkflow} usedBy={usedBy} onDelete={detachRepos} problems={workflowIssues} reveal={reveal ?? undefined} /> : null}
-            {section === "repos" && reposBlocked ? <BlockedDocument title="Repositories" error={reposError} locked={anyDirty} onOpenAdvanced={openAdvanced} /> : null}
+            {section === "repos" && reposBlocked ? <BlockedDocument title="Repositories" error={reposError} locked={anyEdited} onOpenAdvanced={openAdvanced} /> : null}
             {section === "repos" && !reposBlocked ? (
               <>
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -888,7 +893,7 @@ export function Configurator({
             draftWorkflow={advancedWorkflow}
             errors={advancedErrors}
             onChange={editAdvanced}
-            locked={visualDirty}
+            locked={visualEdited}
             saving={saving}
             onSave={() => void saveAdvanced()}
             onRevert={(opener) => ask("revert", opener)}
@@ -929,9 +934,11 @@ export function Configurator({
                   )
                 ) : null}
                 <span className="flex shrink-0 basis-full justify-between gap-1.5 sm:ml-auto sm:basis-auto sm:justify-end">
-                  <Button size="sm" variant="outline" disabled={saving} onClick={(e) => ask("discard", e.currentTarget)}>
-                    Discard
-                  </Button>
+                  {anyEdited ? (
+                    <Button size="sm" variant="outline" disabled={saving} onClick={(e) => ask("discard", e.currentTarget)}>
+                      Discard
+                    </Button>
+                  ) : <span />}
                   <Button size="sm" disabled={saving || blocking.length > 0 || advancedInvalid} onClick={() => void (advancedDirty ? saveAdvanced() : save())}>
                     <Icon name="Save" fallback="Circle" aria-hidden />
                     <span>{saving ? "Saving…" : <>Save<span className="hidden sm:inline"> changes</span></>}</span>

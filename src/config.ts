@@ -1,7 +1,7 @@
 // Typed configuration parsed from plugin settings. Repos are stored as a JSON
 // document in a multiline string setting (validated here).
 import { z } from "zod";
-import { fromLegacyRepo, type LegacyDelivery, type Workflow } from "./workflow";
+import { CHECK_COMMAND_MAX, fromLegacyRepo, type LegacyDelivery, type Workflow } from "./workflow";
 
 export const issueFilterSchema = z.object({
   labels: z.array(z.string()).default([]),
@@ -91,9 +91,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * (`verify.command`) and merge approval (`ship.requireApproval`) of per-repo
  * stage settings, which win. `delivery` is null when it says nothing, and
  * always for an entry that names a workflow. `ignored` lists the stage
- * settings that have no equivalent ("review.enabled").
+ * settings that have no equivalent ("review.enabled"). `error` is set when
+ * they cannot make a workflow (a check command too long for a check step).
  */
-export function legacyDelivery(entry: unknown): { delivery: LegacyDelivery | null; ignored: string[] } {
+export function legacyDelivery(entry: unknown): { delivery: LegacyDelivery | null; ignored: string[]; error?: string } {
   if (!isRecord(entry) || typeof entry.workflow === "string") return { delivery: null, ignored: [] };
   const delivery: LegacyDelivery = {};
   const ignored: string[] = [];
@@ -116,6 +117,7 @@ export function legacyDelivery(entry: unknown): { delivery: LegacyDelivery | nul
       }
     }
   }
+  if (delivery.checkCommand && delivery.checkCommand.length > CHECK_COMMAND_MAX) return { delivery: null, ignored, error: `the check command is longer than ${CHECK_COMMAND_MAX} characters` };
   return { delivery: Object.keys(delivery).length ? delivery : null, ignored };
 }
 
@@ -201,23 +203,25 @@ export function parseRepos(raw: string, projects?: ProjectRemotes): ReposResult 
   const repos: RepoConfig[] = [];
   const workflows: Workflow[] = [];
   const taken = new Set<string>();
-  result.value.repos.forEach((entry, i) => {
+  for (const [i, entry] of result.value.repos.entries()) {
     // Placeholder entries from the seed are ignored until edited.
     if (isPlaceholderRepo(entry)) {
       warnings.push("placeholder repo entry ignored");
-      return;
+      continue;
     }
+    const { delivery, ignored, error } = legacyDelivery(rawEntries[i]);
+    if (error) return { ok: false, error: `repos.${i}: ${error}` };
     const remote = projects?.has(entry.projectId) ? parseGitHubRemote(projects.get(entry.projectId)) : null;
     const owner = entry.owner ?? remote?.owner;
     const name = entry.repo ?? remote?.repo;
     if (!owner || !name) {
-      if (!projects) return; // resolved later, when the project list is available
+      if (!projects) continue; // resolved later, when the project list is available
       warnings.push(
         projects.has(entry.projectId)
           ? `project ${entry.projectId} has no GitHub remote; set owner and repo explicitly`
           : `project ${entry.projectId} not found; set owner and repo explicitly or fix projectId`,
       );
-      return;
+      continue;
     }
     if (remote && (remote.owner.toLowerCase() !== owner.toLowerCase() || remote.repo.toLowerCase() !== name.toLowerCase())) {
       warnings.push(`${owner}/${name} differs from project ${entry.projectId} remote ${remote.owner}/${remote.repo}`);
@@ -226,10 +230,9 @@ export function parseRepos(raw: string, projects?: ProjectRemotes): ReposResult 
     const key = repoKey(repo);
     if (seen.has(key)) {
       warnings.push(`duplicate repo ${key} ignored`);
-      return;
+      continue;
     }
     seen.add(key);
-    const { delivery, ignored } = legacyDelivery(rawEntries[i]);
     if (ignored.length) warnings.push(`${key}: the old stage settings ${ignored.join(", ")} are ignored; only the check command and merge approval are kept`);
     if (delivery) {
       const workflow = legacyWorkflow(delivery, repo, taken);
@@ -238,7 +241,7 @@ export function parseRepos(raw: string, projects?: ProjectRemotes): ReposResult 
       warnings.push(`${key} runs workflow "${workflow.id}", built from its 0.4.2 settings; save the settings in Configure to store it`);
     }
     repos.push(repo);
-  });
+  }
   return { ok: true, value: repos, workflows, warnings };
 }
 

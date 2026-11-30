@@ -86,17 +86,18 @@ describe("workflow definition", () => {
   });
 
   it("builds the workflow a 0.4.2 repository runs", () => {
-    const converted = fromLegacyRepo({ checkCommand: " npm test ", requireApproval: false }, "repo-acme-app", "acme/app (converted)");
+    const build = (legacy: Parameters<typeof fromLegacyRepo>[0], name = "acme/app (converted)") => fromLegacyRepo(legacy, "repo-acme-app", name);
+    const converted = build({ checkCommand: " npm test ", requireApproval: false });
     expect(converted).toMatchObject({ id: "repo-acme-app", name: "acme/app (converted)" });
     expect(converted.steps.map((s) => s.id)).toEqual(["plan", "build", "verify", "review", "ship"]);
     expect(converted.steps[2]).toMatchObject({ type: "check", command: "npm test", onFail: "build", maxAttempts: 2, next: ["review"] });
     expect(converted.steps[4]).toMatchObject({ type: "ship", action: "pr", watchCi: false, requireApproval: false });
     expect(validateWorkflow(converted)).toEqual([]);
-    const bare = fromLegacyRepo({}, "repo-x", "x");
+    const bare = build({});
     expect(bare.steps.map((s) => s.id)).toEqual(["plan", "build", "review", "ship"]);
     expect(bare.steps[3]).toMatchObject({ requireApproval: true });
     expect(validateWorkflow(bare)).toEqual([]);
-    expect(fromLegacyRepo({}, "repo-x", "n".repeat(120)).name).toHaveLength(80);
+    expect(build({}, "n".repeat(120)).name).toHaveLength(80);
   });
 
   it("rejects the stage setting from before custom workflows, saying what to use", () => {

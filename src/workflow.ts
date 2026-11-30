@@ -19,6 +19,9 @@ import { z } from "zod";
 export const STEP_TYPES = ["agent", "check", "ship", "model"] as const;
 export type StepType = (typeof STEP_TYPES)[number];
 
+/** The longest command a check step runs. */
+export const CHECK_COMMAND_MAX = 2000;
+
 const stepId = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,39}$/, "lowercase letters, digits, - and _ (max 40)");
 const position = z.object({ x: z.number(), y: z.number() });
 const attempts = z.number().int().min(0).max(10);
@@ -67,7 +70,7 @@ export const agentStepSchema = z.object({
 export const checkStepSchema = z.object({
   ...base,
   type: z.literal("check"),
-  command: z.string().min(1).max(2000),
+  command: z.string().min(1).max(CHECK_COMMAND_MAX),
   timeoutMinutes: z.number().int().min(1).max(240).default(30),
   onFail: stepId.optional(),
   maxAttempts: attempts.default(2),

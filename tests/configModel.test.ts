@@ -264,6 +264,7 @@ describe("loadRepos against the server's parseRepos", () => {
   });
 
   it("fails on what the server rejects outright", () => {
-    for (const raw of ["{", "[]", '{"repos": "none"}', '{"repos": [{"owner": "acme", "repo": "app", "projectId": "p", "maxConcurrent": -1}]}']) expect(loadRepos(raw).ok, raw).toBe(false);
+    const longCheck = JSON.stringify({ repos: [{ owner: "acme", repo: "app", projectId: "p", checkCommand: "x".repeat(2001) }] });
+    for (const raw of ["{", "[]", '{"repos": "none"}', '{"repos": [{"owner": "acme", "repo": "app", "projectId": "p", "maxConcurrent": -1}]}', longCheck]) expect(loadRepos(raw).ok, raw).toBe(false);
   });
 });
