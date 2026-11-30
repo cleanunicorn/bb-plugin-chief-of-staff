@@ -32,7 +32,8 @@ vi.mock("../components/cos/workflowCanvas", async (original) => ({
     </div>
   ),
 }));
-import { PipelineTab, ReposTab } from "../app";
+import { PipelineTab } from "../app";
+import { ReposTab } from "../components/cos/reposTab";
 
 const waiting = () => entry({ detail: "waiting_on_human", status: "waiting on human", waitingKind: "question", waitingReason: "Which database?" });
 
