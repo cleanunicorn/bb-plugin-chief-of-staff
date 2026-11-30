@@ -1,6 +1,7 @@
 // Direct tests for engine events the workflow walks in machine.test.ts do not
-// reach: a push-only ship step (`pushed`), a refused push (`ship_refused`) and
-// jobs restarted after a restart (`resume_job`).
+// reach: a push-only ship step (`pushed`), a refused push (`ship_refused`),
+// jobs a restart left behind (`resume_job`), and an event type the engine does
+// not know.
 import { describe, expect, it } from "vitest";
 import { DEFAULT_POLICY, freshNode, initialNodes, transition, type MachineEvent, type NodeState, type Nodes, type StepReport, type Transition } from "../src/machine";
 import type { WorkItem } from "../src/state";
@@ -192,5 +193,16 @@ describe("resume_job: jobs this process is not running", () => {
     const item = restarted(nodes);
     const [, t] = run(item, { type: "resume_job" });
     expectIgnored(item, t);
+  });
+});
+
+describe("an event type the engine does not know", () => {
+  // A queued or deferred event is stored as JSON, so a version that dropped its type can still read one.
+  it("changes nothing itself, and the passes still run", () => {
+    const w = wf([{ id: "build", name: "Build", type: "agent", writes: true }]);
+    const item = itemFor(w);
+    const [after, t] = run(item, { type: "skip" } as unknown as MachineEvent);
+    expect(t.effects).toEqual([{ type: "agent", step: "build", agent: 0, kind: "start" }]);
+    expect([after.nodes.build!.status, after.status]).toEqual(["running", "agent"]);
   });
 });

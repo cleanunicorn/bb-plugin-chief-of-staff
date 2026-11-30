@@ -350,8 +350,10 @@ class TransitionContext {
     this.effects.push({ type: "notify", title: `${WAIT_TITLE[kind]}: ${label(this.item)}`, body: `${this.step(id)?.name ?? id}: ${reason}`.slice(0, 500) });
   }
 
-  /** Reset `target` and everything after it; `target` re-runs with `feedback`. */
-  /** `by`: the step whose failure or revision caused the reset; null when you re-ran it. */
+  /**
+   * Reset `target` and everything after it; `target` re-runs with `feedback`.
+   * `by`: the step whose failure or revision caused the reset; null when you re-ran it.
+   */
   resetFrom(target: string, feedback: string | null, by: string | null) {
     for (const d of descendants(this.wf, target)) {
       const n = this.node(d);
@@ -887,8 +889,9 @@ export function transition(item: WorkItem, event: MachineEvent, policy: MachineP
   if ((item.status === "done" || item.status === "failed") && !CLOSED_EVENTS[item.status].includes(event.type)) return ctx.result();
 
   // TypeScript cannot tie HANDLERS[event.type] to the event's own type; the mapped type on HANDLERS makes the map complete.
-  const handle = HANDLERS[event.type] as (ctx: TransitionContext, event: MachineEvent) => HandlerResult;
-  if (handle(ctx, event) === "stop") return ctx.result();
+  // A type the map lacks (a stored event from another version) changes nothing itself, and the passes still run.
+  const handle = Object.hasOwn(HANDLERS, event.type) ? (HANDLERS[event.type] as (ctx: TransitionContext, event: MachineEvent) => HandlerResult) : undefined;
+  if (handle?.(ctx, event) === "stop") return ctx.result();
 
   // ---- passes ----
   // The item's status after the event; no pass changes it.
