@@ -13,6 +13,7 @@ import { STAGES, stageColor, stageOf } from "@/components/cos/stages";
 import { STEP_TYPE_META, ShrinkGlyph, WorkflowCanvas, liveTone, type LiveStatus } from "@/components/cos/workflowCanvas";
 import { descendants, topoOrder, type Workflow } from "./src/workflow";
 import { OUTCOME_META } from "./src/outcome";
+import { errorText, repoName } from "./src/text";
 import { edgeCounts, loopBacks, taskEnd, type TaskUsage } from "@/components/cos/runModel";
 import { StepPanel, TaskOverview, TaskSummary } from "@/components/cos/taskRunView";
 import { Sheet, useSheetFocus } from "@/components/cos/sheet";
@@ -65,10 +66,6 @@ function useNow(intervalMs = 30_000): number {
   return now;
 }
 
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 function ErrorLine({ error }: { error: { message: string } | string | null }) {
   if (!error) return null;
   return (
@@ -102,11 +99,6 @@ function Empty({ icon, title, children, illustration = false }: { icon: string; 
 }
 
 // ---------- status helpers ----------
-
-/** "acme/app" → "app". */
-function repoName(repo: string): string {
-  return repo.split("/")[1] ?? repo;
-}
 
 function entryTone(e: RosterEntry): { tone: Tone; label: string; icon: string } {
   // A finished task reads by how it ended, never by whether an old error is still stored.
