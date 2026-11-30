@@ -252,8 +252,9 @@ describe("loadRepos against the server's parseRepos", () => {
       '{"repos": [{"owner": "acme", "repo": "app", "projectId": "proj_1", "issueFilter": {"labels": []}}]}',
       '{"repos": [{"owner": "owner", "repo": "repo", "projectId": "proj_xxxxxxxxxx"}]}',
       '{"repos": [{"owner": "acme", "repo": "app", "projectId": "p"}, {"owner": "acme", "repo": "app", "projectId": "p"}]}',
-      // The old stage settings, converted on load.
+      // Settings from 0.4.2 and per-repo stage settings from unreleased versions, converted on load.
       '{"repos": [{"owner": "acme", "repo": "app", "projectId": "p", "checkCommand": "npm test", "allow": {"intake": true, "openPr": true, "merge": false}}]}',
+      '{"repos": [{"owner": "acme", "repo": "app", "projectId": "p", "workflow": {"verify": {"command": "npm test", "maxAttempts": 3}, "review": {"enabled": false}}}]}',
       '{"repos": [{"owner": "acme", "repo": "app", "projectId": "p", "issueFilter": {"labels": ["a"], "assignee": ""}}]}',
     ];
     for (const raw of accepted) {
