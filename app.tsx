@@ -13,7 +13,7 @@ import { STAGES, stageColor, stageOf } from "@/components/cos/stages";
 import { STEP_TYPE_META, ShrinkGlyph, WorkflowCanvas, liveTone, type LiveStatus } from "@/components/cos/workflowCanvas";
 import { descendants, topoOrder, type Workflow } from "./src/workflow";
 import { OUTCOME_META, isFinished } from "./src/outcome";
-import { errorText, repoName } from "./src/text";
+import { clipStart, errorText, repoName } from "./src/text";
 import { edgeCounts, loopBacks, taskEnd, type TaskUsage } from "@/components/cos/runModel";
 import { StepPanel, TaskOverview, TaskSummary } from "@/components/cos/taskRunView";
 import { Sheet, useSheetFocus } from "@/components/cos/sheet";
@@ -597,9 +597,6 @@ type SinceState = { baseline: string | null; data: Since | undefined; pending: b
 
 /** Reasons can be whole error messages; the header keeps them to one short phrase. */
 const REASON_MAX = 80;
-function clip(text: string, max = REASON_MAX): string {
-  return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
-}
 
 /**
  * Why a failure ended, in the header: the card's reason, or the outcome's label when it has none ("Marked failed",
@@ -618,7 +615,7 @@ function FailureItem({ failure }: { failure: Since["failures"][number] }) {
   const why = failureWhy(failure);
   return (
     <li className="truncate" title={why ? `${label} — ${why}` : (label ?? undefined)}>
-      <span className="text-foreground">{label}</span>{why ? <> — {clip(why)}</> : null}
+      <span className="text-foreground">{label}</span>{why ? <> — {clipStart(why, REASON_MAX)}</> : null}
     </li>
   );
 }
@@ -639,7 +636,7 @@ function SinceLine({ baseline, data, nothingWaits, onShowFinished, now }: { base
         {data.shipped ? <button type="button" className={SINCE_LINK} onClick={onShowFinished}>{data.shipped} shipped</button> : null}
         {data.shipped && data.failed ? " · " : null}
         {data.failed ? <button type="button" className={SINCE_LINK} onClick={onShowFinished}>{data.failed} failed</button> : null}
-        {data.failed === 1 && first && failureWhy(first) ? <> (<span title={failureWhy(first)!}>{clip(failureWhy(first)!)}</span>)</> : null}
+        {data.failed === 1 && first && failureWhy(first) ? <> (<span title={failureWhy(first)!}>{clipStart(failureWhy(first)!, REASON_MAX)}</span>)</> : null}
         {nothingWaits ? <span className="text-muted-foreground"> · Nothing waits on you</span> : null}
       </p>
       {listed.length ? (
