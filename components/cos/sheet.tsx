@@ -1,7 +1,7 @@
 // The dashboard's modal sheets, on the vendored dialog: focus moves in, Tab
 // stays inside, Escape and a backdrop click close, the page behind is hidden
 // from assistive technology. The sheets open from state rather than from a
-// DialogTrigger, so the dialog cannot return focus by itself: the opener is
+// dialog trigger, so the dialog cannot return focus by itself: the opener is
 // remembered with useSheetFocus and restored on close.
 import { forwardRef, useCallback, useRef } from "react";
 import type { CSSProperties, ReactNode } from "react";
