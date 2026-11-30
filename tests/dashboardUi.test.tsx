@@ -47,7 +47,8 @@ vi.mock("../components/ui/icon", () => ({ Icon: ({ name }: { name: string }) => 
 vi.mock("../components/cos/configurator", () => ({ Configurator: () => null }));
 vi.mock("../components/cos/question", () => ({ QuestionSheet: () => null }));
 vi.mock("../components/cos/workflowCanvas", async (original) => ({ ...(await original<typeof import("../components/cos/workflowCanvas")>()), WorkflowCanvas: () => null }));
-import { PipelineTab, ReposTab, ActivityFeed, Dashboard } from "../app";
+import { PipelineTab, ReposTab, Dashboard } from "../app";
+import { ActivityFeed } from "../components/cos/activityFeed";
 
 const container = document.createElement("div");
 let root: ReturnType<typeof createRoot>;
