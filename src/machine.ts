@@ -10,6 +10,7 @@
 // on a person. The item is done when every final step is done.
 import { ALREADY_RESOLVED, MARKED_DONE, MARKED_FAILED, PR_CLOSED_ERROR } from "./outcome";
 import type { WaitingKind, WorkItem } from "./state";
+import { clipEnd, clipStart } from "./text";
 import { agentWork, chosenModel, descendants, finalSteps, isWriter, pickedModel, predecessors, stepById, topoOrder, type ModelPick, type Step, type Workflow } from "./workflow";
 
 /** "resolved": the task is already done on the default branch; `resolvedBy` names the evidence Chief of Staff verifies. */
@@ -213,10 +214,8 @@ export const JOURNAL_DETAIL_MAX = 4_000;
 /** Longest question text a waiting step keeps in full. */
 export const QUESTION_MAX = 8_000;
 /** Failures and check output keep their end (where the error is); the rest keeps its start. */
-const clipDetail = (text: string | null | undefined, keepEnd: boolean) => {
-  if (!text || text.length <= JOURNAL_DETAIL_MAX) return text || null;
-  return keepEnd ? `…${text.slice(-JOURNAL_DETAIL_MAX)}` : `${text.slice(0, JOURNAL_DETAIL_MAX)}…`;
-};
+const clipDetail = (text: string | null | undefined, keepEnd: boolean) =>
+  !text ? null : keepEnd ? clipEnd(text, JOURNAL_DETAIL_MAX) : clipStart(text, JOURNAL_DETAIL_MAX);
 
 export interface Transition {
   nodes: Nodes;

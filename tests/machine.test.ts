@@ -1150,4 +1150,14 @@ describe("clipped text", () => {
     expect(clipped.length).toBe(12_000);
     expect(clipped.startsWith("…")).toBe(true);
   });
+
+  it("keeps the end of a long failure in the journal, at most 4,000 characters", () => {
+    let item = itemFor(w);
+    [item] = run(item, { type: "start" });
+    [item] = run(item, ended("build", report(), item));
+    const t = transition(item, { type: "check_result", step: "test", ok: false, output: "x".repeat(5_000) }, DEFAULT_POLICY, NOW);
+    const failed = t.journal.find((e) => e.kind === "failed")!;
+    expect(failed.detail!.length).toBe(4_000);
+    expect(failed.detail!.startsWith("…")).toBe(true);
+  });
 });
