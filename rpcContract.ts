@@ -1,4 +1,4 @@
-// RPC contract shared by server.ts (handlers) and app.tsx (typed client).
+// RPC contract shared by server.ts (handlers) and the dashboard components under components/cos (typed client).
 // Only zod + defineRpcContract here so the frontend bundle stays small.
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";

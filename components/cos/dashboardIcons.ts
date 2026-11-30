@@ -23,7 +23,7 @@ export const WAITING_LABEL: Record<string, { label: string; icon: string }> = {
   cos_error: { label: "CoS stuck", icon: "OctagonAlert" },
 };
 
-/** A card's state mark per roster detail, where the detail decides it (app.tsx entryTone). */
+/** A card's state mark per roster detail, where the detail decides it (agentCard.tsx entryTone). */
 export const DETAIL_ICON = {
   done: "CircleCheck",
   failed: "CircleX",

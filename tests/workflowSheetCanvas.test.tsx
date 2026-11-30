@@ -22,7 +22,7 @@ vi.mock("../components/ui/icon", () => ({ Icon: () => null }));
 vi.mock("../components/cos/configurator", () => ({ Configurator: () => null }));
 vi.mock("../components/cos/question", () => ({ QuestionSheet: () => null }));
 vi.mock("@xyflow/react/dist/style.css", () => ({}));
-import { PipelineTab } from "../app";
+import { PipelineTab } from "../components/cos/pipelineTab";
 import { entry } from "./helpers/roster";
 
 const container = document.createElement("div");
