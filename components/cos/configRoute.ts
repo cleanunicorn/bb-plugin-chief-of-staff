@@ -1,6 +1,6 @@
 // Configure's sections in the page address: `config/<section>` under the
-// dashboard's path. Keep this module free of imports: app.tsx and
-// configurator.tsx both use it, and tests mock the configurator on its own.
+// dashboard's path. Keep this module free of imports: app.tsx, reposTab.tsx
+// and configurator.tsx use it, and tests mock the configurator on its own.
 
 export const CONFIG_SECTIONS = ["workflow", "repos", "general", "access", "advanced"] as const;
 export type ConfigSection = (typeof CONFIG_SECTIONS)[number];
