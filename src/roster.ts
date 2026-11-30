@@ -7,6 +7,7 @@ import { isActiveStatus, occupiesCapacity, skippedIssueKey, type FinishedOrder, 
 import { describeOutcome, finishedOutcome, type Outcome } from "./outcome";
 import { ROSTER_FINISHED_LIMIT, ROSTER_FINISHED_MAX } from "../rpcContract";
 import { itemsUsage, storedUsage, type ItemUsage } from "./usage";
+import { clipEnd } from "./text";
 import { applyTransition, dispatch, watchCi } from "./delivery";
 import { isBusy, snapshotOf, syncThreads, threadContext, tickItems } from "./sync";
 import { agentWork, describePick, isAuthoredAgent, isWriter, pickedModel, depths, descendants, stepById, topoOrder, type StepType, type Workflow } from "./workflow";
@@ -233,7 +234,8 @@ export async function buildRoster(cos: Cos, opts: RosterOptions = {}): Promise<R
 }
 
 const OUTPUT_MAX = 6_000;
-const tail = (text: string | null | undefined, max = OUTPUT_MAX) => (text ? (text.length > max ? `…${text.slice(-max)}` : text) : null);
+/** Long step and task text keeps its end; null, undefined and "" give null. */
+const clipOutput = (text: string | null | undefined) => (text ? clipEnd(text, OUTPUT_MAX) : null);
 
 /** Journal details longer than this go to the workflow view as previews; the rest loads when you expand an entry. */
 export const JOURNAL_PREVIEW = 600;
@@ -258,10 +260,10 @@ export function itemRunDetail(cos: Pick<Cos, "store">, item: WorkItem) {
     return [s.id, {
       startedAt: n.startedAt,
       finishedAt: n.finishedAt,
-      feedback: tail(n.feedback),
-      output: tail(n.output),
+      feedback: clipOutput(n.feedback),
+      output: clipOutput(n.output),
       waitingReason: finished ? null : (n.waiting?.reason ?? null),
-      reports: n.reports.flatMap((r, agent) => (r ? [{ agent, outcome: r.outcome, summary: tail(r.summary)!, at: r.at }] : [])),
+      reports: n.reports.flatMap((r, agent) => (r ? [{ agent, outcome: r.outcome, summary: clipEnd(r.summary, OUTPUT_MAX), at: r.at }] : [])),
       threads: own,
     }];
   }));
@@ -270,7 +272,7 @@ export function itemRunDetail(cos: Pick<Cos, "store">, item: WorkItem) {
       repo: item.repo,
       issueNumber: item.issueNumber,
       issueUrl: issueUrlFor(item.repo, item.issueNumber),
-      body: tail(item.taskBody),
+      body: clipOutput(item.taskBody),
       status: item.status,
       branch: item.branch,
       prNumber: item.prNumber,

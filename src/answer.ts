@@ -10,6 +10,7 @@ import { observeActive, snapshotOf, syncThread } from "./sync";
 import { lastAssistantText, plainTextQuestion, sendToThread, threadUrl } from "./threads";
 import { describeReset } from "./github";
 import { REMOVED_SUMMARY } from "./state";
+import { clipEnd } from "./text";
 import type { NodeState } from "./machine";
 import { agentWork, stepById, topoOrder, type Step } from "./workflow";
 
@@ -69,7 +70,6 @@ export interface QuestionView {
 
 type Payload = Record<string, unknown>;
 const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
-const tail = (text: string | null, max: number): string | null => (text && text.length > max ? `…${text.slice(text.length - max + 1)}` : text);
 /**
  * Tail-trim Markdown so it still renders: cut at a line break, and reopen a
  * code fence when the cut lands inside one.
@@ -206,6 +206,7 @@ export async function getQuestion(cos: Cos, itemId: string): Promise<QuestionVie
   }
   const reports = waiting ? waiting.node.reports.filter(Boolean) : [];
   const kind = waiting?.node.waiting?.kind ?? null;
+  const checkOutput = waiting?.node.output ?? null;
   return {
     itemId: item.id,
     repo: item.repo,
@@ -222,7 +223,7 @@ export async function getQuestion(cos: Cos, itemId: string): Promise<QuestionVie
     decidable: ["approval", "escalation", "no_report", "stalled"].includes(kind ?? ""),
     open,
     lastMessage: markdownTail(lastMessage, CONTEXT_MAX),
-    checkOutput: tail(waiting?.node.output ?? null, DETAIL_MAX),
+    checkOutput: checkOutput ? clipEnd(checkOutput, DETAIL_MAX) : checkOutput,
     lastError: item.lastError,
     issueUrl: item.issueNumber ? `https://github.com/${item.repo}/issues/${item.issueNumber}` : null,
     prNumber: item.prNumber,
