@@ -12,7 +12,7 @@ import type { Tone } from "@/components/cos/viz";
 import { STAGES, stageColor, stageOf } from "@/components/cos/stages";
 import { STEP_TYPE_META, ShrinkGlyph, WorkflowCanvas, liveTone, type LiveStatus } from "@/components/cos/workflowCanvas";
 import { descendants, topoOrder, type Workflow } from "./src/workflow";
-import { OUTCOME_META } from "./src/outcome";
+import { OUTCOME_META, isFinished } from "./src/outcome";
 import { errorText, repoName } from "./src/text";
 import { edgeCounts, loopBacks, taskEnd, type TaskUsage } from "@/components/cos/runModel";
 import { StepPanel, TaskOverview, TaskSummary } from "@/components/cos/taskRunView";
@@ -587,7 +587,6 @@ const THROUGHPUT_ID = "cos-throughput";
 const TASK_KEYS_HINT_ID = "cos-task-keys";
 /** cos_since's input on a first visit, when the query is off: valid, never sent. */
 const FIRST_VISIT = "1970-01-01T00:00:00.000Z";
-const isFinished = (e: RosterEntry) => e.detail === "done" || e.detail === "failed";
 /** Each item of the stage filter row: keeps its width in the phone's single scrolling row. */
 const FILTER_CHIP = "shrink-0 whitespace-nowrap";
 /** A Throughput number or day that opens the Finished section: text that reads as a link. */

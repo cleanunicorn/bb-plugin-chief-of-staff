@@ -3,15 +3,13 @@
 // adopting items started before custom workflows).
 import type { Cos } from "./context";
 import { actorOf, CAPACITY_REASON, freshNode, initialNodes, limitedNode, repoNotConfiguredReason, resetTime, rosterStatus, type Actor, type NodeStatus, type NodePhase } from "./machine";
-import { occupiesCapacity, skippedIssueKey, type FinishedOrder, type PrState, type WaitingKind, type WorkItem } from "./state";
+import { isActiveStatus, occupiesCapacity, skippedIssueKey, type FinishedOrder, type PrState, type WaitingKind, type WorkItem } from "./state";
 import { describeOutcome, finishedOutcome, type Outcome } from "./outcome";
 import { ROSTER_FINISHED_LIMIT, ROSTER_FINISHED_MAX } from "../rpcContract";
 import { itemsUsage, storedUsage, type ItemUsage } from "./usage";
 import { applyTransition, dispatch, watchCi } from "./delivery";
 import { isBusy, snapshotOf, syncThreads, threadContext, tickItems } from "./sync";
 import { agentWork, describePick, isAuthoredAgent, isWriter, pickedModel, depths, descendants, stepById, topoOrder, type StepType, type Workflow } from "./workflow";
-
-const isFinished = (item: Pick<WorkItem, "status">) => item.status === "done" || item.status === "failed";
 
 export interface RosterStep {
   id: string;
@@ -96,7 +94,7 @@ export interface RosterEntry {
  */
 export function rosterSteps(item: WorkItem): RosterStep[] {
   const depth = depths(item.workflow);
-  const finished = isFinished(item);
+  const finished = !isActiveStatus(item.status);
   return topoOrder(item.workflow).map((id) => {
     const s = stepById(item.workflow, id)!;
     const n = item.nodes[id] ?? freshNode();
@@ -183,7 +181,7 @@ export async function buildRoster(cos: Cos, opts: RosterOptions = {}): Promise<R
   const stallMs = Math.max(1, values.stallThresholdMinutes) * 60_000;
   const now = cos.now().getTime();
   const skipped = cos.store.skippedIssueKeys(items);
-  const manual = cos.store.latestManualActions(items.filter(isFinished).map((i) => i.id));
+  const manual = cos.store.latestManualActions(items.filter((i) => !isActiveStatus(i.status)).map((i) => i.id));
   const entries: RosterEntry[] = [];
   for (const item of items) {
     const thread = item.threadId ? threads.get(item.threadId) : undefined;
@@ -251,7 +249,7 @@ function previewEntry<E extends { kind: string; detail: string | null }>(e: E): 
 export function itemRunDetail(cos: Pick<Cos, "store">, item: WorkItem) {
   const threads = cos.store.listThreads(item.id);
   // Nobody waits on a finished task: its stopped steps keep no "needs you" reason.
-  const finished = isFinished(item);
+  const finished = !isActiveStatus(item.status);
   const steps = Object.fromEntries(item.workflow.steps.map((s) => {
     const n = item.nodes[s.id] ?? freshNode();
     const own = threads.filter((t) => t.role === "step" ? t.stepId === s.id : agentWork(s)?.writes).map((t) => ({ threadId: t.threadId, agent: t.role === "step" ? t.agent : 0 }));

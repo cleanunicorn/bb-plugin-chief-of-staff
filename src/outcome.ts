@@ -19,6 +19,9 @@ export const ALREADY_RESOLVED = "Already resolved";
 export const OUTCOMES = ["merged", "pr_opened", "completed", "already_resolved", "marked_done", "failed", "marked_failed", "pr_closed"] as const;
 export type Outcome = (typeof OUTCOMES)[number];
 
+/** A roster entry whose task has ended (done or failed). Work items use `!isActiveStatus(status)` instead. */
+export const isFinished = (entry: { detail: string }): boolean => entry.detail === "done" || entry.detail === "failed";
+
 /** Outcomes that did not deliver: their cards show why the task ended. */
 export const FAILED_OUTCOMES: readonly Outcome[] = ["failed", "marked_failed", "pr_closed"];
 
