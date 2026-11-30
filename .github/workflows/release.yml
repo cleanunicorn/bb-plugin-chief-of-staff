@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   verify:
-    name: Lint, typecheck, test and build
+    name: Lint, typecheck, unused exports, test and build
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -21,6 +21,7 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
+      - run: npm run knip
       - run: npm test
       # The bb CLI version is pinned in the build:ci script in package.json.
       - run: npm run build:ci

@@ -1,0 +1,6 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": ["app.tsx", "server.ts", "host.ts", "scripts/*.mjs", "docs/**/*.js"],
+  "ignoreExportsUsedInFile": true,
+  "ignoreBinaries": ["bb"]
+}

@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   check:
-    name: Lint, typecheck and test
+    name: Lint, typecheck, unused exports and test
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -26,6 +26,7 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
+      - run: npm run knip
       - run: npm test
 
   build:
