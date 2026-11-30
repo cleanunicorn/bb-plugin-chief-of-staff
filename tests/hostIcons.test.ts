@@ -141,7 +141,7 @@ const prefixed = (prefix: string, table: Record<string, string | { icon: string 
 
 const { ATTENTION_ICON, DETAIL_ICON, STALLED_ICON, WAITING_LABEL } = dashboardIcons;
 
-/** Every icon a card's state mark can show (app.tsx entryTone, plus the stalled override). */
+/** Every icon a card's state mark can show (agentCard.tsx entryTone, plus the stalled override). */
 const STATE_MARKS: Meanings = {
   ...prefixed("outcome", OUTCOME_META),
   ...prefixed("detail", DETAIL_ICON),

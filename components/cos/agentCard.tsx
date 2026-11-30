@@ -15,8 +15,8 @@ import { usageNote, type ActivityTask } from "./dashboardModel";
 import { PrStatePill } from "@/components/cos/prState";
 import { CARD_ACTION_ICON, CARD_ICON, DETAIL_ICON, STALLED_ICON, WAITING_LABEL } from "@/components/cos/dashboardIcons";
 import { CARD_ATTRIBUTE, ENTRY_ATTRIBUTE } from "@/components/cos/rovingCards";
-import { type RosterEntry } from "./dashboardShared";
-import { type SheetMode } from "./workflowSheet";
+import type { RosterEntry } from "./dashboardShared";
+import type { SheetMode } from "./workflowSheet";
 
 // ---------- status helpers ----------
 

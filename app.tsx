@@ -10,7 +10,7 @@ import { Configurator } from "@/components/cos/configurator";
 import { configSectionFromSubPath, configSubPath } from "@/components/cos/configRoute";
 import type { ConfigSection } from "@/components/cos/configRoute";
 import { useConfigDrafts } from "@/components/cos/configDrafts";
-import { type ActivityTask } from "./components/cos/dashboardModel";
+import type { ActivityTask } from "./components/cos/dashboardModel";
 import { ActivityFeed } from "@/components/cos/activityFeed";
 import { ReposTab } from "@/components/cos/reposTab";
 import { PipelineTab } from "@/components/cos/pipelineTab";
